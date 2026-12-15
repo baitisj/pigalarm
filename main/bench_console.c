@@ -6,6 +6,8 @@
      pig show             the settings and the boot count (as the boot's "Loaded settings" line)
      pig thresh C         the alarm threshold in degrees C, e.g. "pig thresh 12.5" (-40.0 to 60.0,
                           saved in NVS as the touchscreen's arrows save it)
+     pig state            send the current state once over Bluetooth (ALERT, FAULT, or CLEAR with
+                          the last reading), for a receiver that missed a CLEAR
    Anything else is answered with "bench_console: unknown". Only the console UART: never over the
    air or Bluetooth. */
 #include "bench_console.h"
@@ -14,6 +16,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "alert_manager.h"
 #include "app_config.h"
 #include "driver/uart.h"
 #include "esp_log.h"
@@ -40,6 +43,8 @@ static void handle(const char *ln)
 {
     if (strcmp(ln, "pig show") == 0) {
         show();
+    } else if (strcmp(ln, "pig state") == 0) {
+        alert_manager_send_state();
     } else if (strncmp(ln, "pig thresh ", 11) == 0) {
         char *end;
         float c = strtof(ln + 11, &end);
@@ -91,7 +96,7 @@ void bench_console_start(void)
         return;
     }
     xTaskCreate(console_task, "bench_con", 3072, NULL, 2, NULL);
-    ESP_LOGI(TAG, "bench console on UART%d: pig show, pig thresh C", CON_UART);
+    ESP_LOGI(TAG, "bench console on UART%d: pig show, pig thresh C, pig state", CON_UART);
 }
 #else
 void bench_console_start(void)
