@@ -40,6 +40,12 @@ The P4 doesn't subscribe to these yet. They're there for bench work (nRF Connect
 ## On the Air
 
 See [RADIO_RELAY.md](RADIO_RELAY.md): 440.850 MHz, the chips' own 2400 baud FSK (blowfang's
-70 cm link packet), the Mini at power step 0, and every over ending in AG7EW in Morse. The
-earlier plan for slow AFSK through a 2 m cross-band repeater is now stage 2, and that page says
-what to measure first.
+70 cm link packet), the Mini at power step 0, and every over ending in AG7EW in Morse. That
+departs from the spec below, which asks for audio tones in the voice passband. The link is
+moving to 1200 baud to follow it (2026-12-15).
+
+## Cross-Band 2 m Slow-FSK Notes (Gemini's spec)
+
+- **TX Lead-in:** Transmit ~500–1000 ms of carrier (with CTCSS if required) + alternating `1010` preamble before the sync word so the 50 W cross-band repeater's squelch/CTCSS and TX turnaround do not clip the start of the frame.
+- **Audio Tones:** Keep mark/space tones comfortably inside the FM voice passband (e.g., 1200 Hz / 2200 Hz or 800 Hz / 1600 Hz) to avoid CTCSS high-pass attenuation and pre-emphasis roll-off.
+- **Part 97 ID:** Append a short CW callsign ID using the same tone generator at the end of each transmission.
