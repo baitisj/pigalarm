@@ -19,6 +19,14 @@ esp_err_t ble_nus_client_init(void);
 bool ble_nus_client_is_ready(void);
 
 /**
+ * Called (from the NimBLE host task) each time the link to Blowfang comes up and its NUS RX
+ * characteristic is found, so an alarm raised while the link was down can be sent again.
+ * Keep it short: it must not block.
+ */
+typedef void (*ble_nus_ready_cb_t)(void);
+void ble_nus_client_set_ready_cb(ble_nus_ready_cb_t cb);
+
+/**
  * Write a command line (e.g. "ALERT TEMP=1.20 THRESH=2.00\n") to Blowfang's NUS RX characteristic.
  */
 esp_err_t ble_nus_client_send(const char *text);

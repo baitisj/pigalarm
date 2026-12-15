@@ -37,6 +37,13 @@ void alert_manager_init(void);
 void alert_manager_process_reading(const bme280_reading_t *reading);
 
 /**
+ * The BLE NUS link to Blowfang has just come up: send the active alarm (LOW TEMP or SENSOR FAULT,
+ * unless silenced) over BLE again, since a line dispatched while the link was down was dropped.
+ * Safe to call from the NimBLE host task (it only queues).
+ */
+void alert_manager_on_link_ready(void);
+
+/**
  * Trigger a manual end-to-end test alert (ntfy + BLE NUS to Blowfang).
  */
 void alert_manager_trigger_test(void);
