@@ -145,6 +145,7 @@ the cable out).
 | B: the same into the K6 (`pigrx`), the Mini at power step 0 | pignus-b-1 | **no.** The Mini sent both overs and said `TX OK`, the K6 found both syncs but both packets failed their check (`bad=02`): power step 0 doesn't reach the K6 in its new bench slot |
 | B: the same, the Mini at power step 104 | pignus-b-2 | **works.** The K6 read both (`pig rx ALERT q=01 r=-19`, `q=02 r=-20`) and rang ALERT twice, `pig end rx=02 rings=02 bad=00`, 6 s from each NUS write to the ring |
 | The whole chain: the P4 itself (PigAlarm `main/` at 62a3574, no BME280 wired) as the NUS central, the Mini at 104, the K6 | pignus-p4-1 | **works.** An `esp32.console` step reset the P4; it found the Mini by name in 0.8 s, connected and found the NUS RX characteristic (`NUS link ready` 6.2 s after boot) and at 14.8 s sent `FAULT BME280_LOST`; the Mini relayed it (`pig tx q=01 r=0`) and the K6 read it and rang FAULT (`pig rx FAULT q=01 r=-19`, `rings=01 bad=00`) |
+| The same with the P4 left running in SENSOR FAULT (no reset; pigalarm PR 4's re-send on link-up) | pignus-p4-2 | **works.** The P4's first connect failed (reason 574), its second came 1.4 s later; `NUS link ready` and `NUS link up with an alarm active` in the same millisecond, the FAULT sent at once; the Mini's over ended about 9 s after its `pig start`, the K6 rang FAULT. At 06:09 the P4's 15-minute re-alert came through the same way (q=02, rang again): `rings=02 bad=00` |
 
 The Pluto on its stub does not hear a Mini at power step 0 (blowfang docs/uv5rmini-characteristics.md),
 so the Pluto stages used 104, the lowest step it hears. `PIG_PA` stays 0 by default; build with
@@ -154,5 +155,4 @@ Bench builds: `-D PIG_SELF=n` (the module gives itself n test lines, no Bluetoot
 `-D NUS_SECONDS=n` (the run ends by itself) are for jobs only.
 
 Still to do: the P4's Test Alert button as the go of an armed run with the K6's cable out (to hear
-the wheek), and the re-send of an active alarm when the NUS link comes up (this run's reset raced
-ahead of it).
+the wheek).
