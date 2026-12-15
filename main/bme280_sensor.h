@@ -12,7 +12,7 @@ typedef struct {
     bool valid;
     float temperature_c;    /* Degrees Celsius (MKS) */
     float pressure_pa;      /* Pascals (MKS) */
-    float humidity_rh;      /* Relative humidity % (0..100) */
+    float humidity_rh;      /* Relative humidity % (0..100); NAN on a BMP280 (no humidity sensor) */
     uint32_t consecutive_errors;
     int64_t timestamp_us;
 } bme280_reading_t;

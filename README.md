@@ -12,7 +12,7 @@ Internally, all measurements, thresholds, trend buffers, NVS storage, and BLE co
 
 ## Features
 
-- **BME280 Monitoring (`I2C Port 1`):** Forced-mode sampling to minimize self-heating, full Bosch compensation formulas, chip-ID verification on every poll, automatic I2C bus recovery, and `SENSOR_FAULT` alarming after consecutive misses.
+- **BME280 Monitoring (`I2C Port 1`):** Forced-mode sampling to minimize self-heating, full Bosch compensation formulas, chip-ID verification on every poll, a BMP280 accepted too (chip ID `0x58`: temperature and pressure, no humidity; many HW-611 breakouts sold as BME280 carry one), automatic I2C bus recovery, and `SENSOR_FAULT` alarming after consecutive misses.
 - **Alert State Machine:** Configurable threshold (default 65 °F, persisted in NVS), clear hysteresis, periodic re-alerts while active, **Silence** toggle, and a **Test Alert** button.
 - **720 × 1280 LVGL v9 Dashboard:** Live status badges (`Wi-Fi`, `BLE HT`, `BME280`), large temperature/humidity/pressure card, rolling 120-sample trend chart with threshold line, `-`/`+` threshold controls, lower-left Eagle/Globe unit toggle, and lower-right **Settings** button.
 - **Settings Screen:** Backlight brightness (10-100 %), screen saver (1, 2, 5 or 10 min, or never; default 2 min), °C/°F, and how often an active alarm repeats (30 s to 20 min; default 15 min). Each change is saved in NVS at once and kept through restarts and firmware updates (the `nvs` partition sits after the app, outside the merged image). Defaults: `CONFIG_PIGALARM_BRIGHTNESS_PCT`, `CONFIG_PIGALARM_SCREENSAVER_SEC`, `CONFIG_PIGALARM_DEFAULT_UNIT_FREEDOM`. The boot log's `Loaded settings:` line shows them with a boot counter.

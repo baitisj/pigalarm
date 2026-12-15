@@ -422,12 +422,20 @@ static void ui_refresh(lv_timer_t *timer)
 
         if (mode == UNIT_MODE_FREEDOM) {
             float press_inhg = snap.last_reading.pressure_pa / 3386.389f;
-            snprintf(buf, sizeof(buf), "RH %.0f%%   |   %.2f inHg",
-                     snap.last_reading.humidity_rh, press_inhg);
+            if (isnan(snap.last_reading.humidity_rh)) {
+                snprintf(buf, sizeof(buf), "%.2f inHg", press_inhg);
+            } else {
+                snprintf(buf, sizeof(buf), "RH %.0f%%   |   %.2f inHg",
+                         snap.last_reading.humidity_rh, press_inhg);
+            }
         } else {
             float press_hpa = snap.last_reading.pressure_pa / 100.0f;
-            snprintf(buf, sizeof(buf), "RH %.0f%%   |   %.1f hPa",
-                     snap.last_reading.humidity_rh, press_hpa);
+            if (isnan(snap.last_reading.humidity_rh)) {
+                snprintf(buf, sizeof(buf), "%.1f hPa", press_hpa);
+            } else {
+                snprintf(buf, sizeof(buf), "RH %.0f%%   |   %.1f hPa",
+                         snap.last_reading.humidity_rh, press_hpa);
+            }
         }
         lv_label_set_text(s_lbl_env, buf);
     } else {
