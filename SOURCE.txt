@@ -1,0 +1,3 @@
+source commit efba17707f4cf6428626c59dcea718ee41bf018b
+branch claude/p4-bench-console
+run https://github.com/baitisj/pigalarm/actions/runs/49640717411
