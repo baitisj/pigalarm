@@ -26,7 +26,9 @@
  * "HB TEMP=21.50 U=F" every minute while linked, which stays off the air and gets no answer. Any
  * line from the P4 restarts a PIG_WATCH_MS (2 minute) watchdog, which also runs from the module's
  * start. When it runs out, the Mini sends "PIG LOST BT" (with the last TEMP and U the P4 sent,
- * when it sent any), and again every PIG_LOST_EVERY_MS (15 minutes) while the P4 stays silent.
+ * when it sent any), and again while the P4 stays silent: every R seconds, the alarm repeat the P4's
+ * heartbeat last carried ("HB TEMP=21.50 U=F R=900", 30-1200 s, Jeff 2026-12-15: adjustable from
+ * 30 s to 20 min), or PIG_LOST_EVERY_MS (15 minutes) until it has sent one.
  * The first line from the P4 after that sends "PIG LINK OK" once, ahead of that line's own over.
  *
  * Back to the P4 over NUS TX (notifications), one line each:
@@ -100,7 +102,7 @@ static uint8_t pig_seq, pig_q;
 static uint32_t pig_n_tx, pig_n_err, pig_n_rx, pig_n_skip, pig_show_t;
 /* the watchdog: when the P4 was last heard, whether it is lost, when the next LOST goes, an over
    of the Mini's own waiting (PIG_LOST or PIG_LINK), and the P4's last TEMP and U values */
-static uint32_t pig_heard_t, pig_lost_due, pig_n_lost;
+static uint32_t pig_heard_t, pig_lost_due, pig_n_lost, pig_every_ms = PIG_LOST_EVERY_MS;
 static int pig_lost, pig_own;
 static char pig_temp[8], pig_unit[2];
 static char pig_held[BT_NUS_LINE_MAX];  /* a P4 line held back behind the Mini's own over */
@@ -131,6 +133,12 @@ static void pig_p4_heard(const char *line, uint32_t now) {
     *p = 0;
   }
   if (pig_field((const uint8_t *)line, n, "U=", v, 2) == 1) pig_unit[0] = pig_upper(v[0]), pig_unit[1] = 0;
+  if (pig_field((const uint8_t *)line, n, "R=", v, (int)sizeof v) > 0) {
+    uint32_t r = 0;
+    int k = 0;
+    while (v[k] >= '0' && v[k] <= '9' && r < 100000u) r = r * 10u + (uint32_t)(v[k++] - '0');
+    if (!v[k] && k) pig_every_ms = (r < 30u ? 30u : r > 1200u ? 1200u : r) * 1000u;
+  }
 }
 
 /* the watchdog: a LOST over due now */
@@ -139,14 +147,14 @@ static void pig_watch(uint32_t now) {
   if (!pig_lost && now - pig_heard_t > PIG_WATCH_MS) {
     pig_lost = 1;
     pig_own = PIG_LOST;
-    pig_lost_due = now + PIG_LOST_EVERY_MS;
+    pig_lost_due = now + pig_every_ms;
     pig_n_lost++;
     p = mm_int(mm_put(t, "pig lost ms="), (int32_t)(now - pig_heard_t));
     *p = 0;
     say_fast(t);
   } else if (pig_lost && (int32_t)(now - pig_lost_due) >= 0) {
     pig_own = PIG_LOST;
-    pig_lost_due = now + PIG_LOST_EVERY_MS;
+    pig_lost_due = now + pig_every_ms;
     say_fast("pig lost again");
   }
 }

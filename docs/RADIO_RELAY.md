@@ -60,7 +60,9 @@ The P4 writes `HB TEMP=21.50 U=F` every minute while the link is up, and once ri
 connects. The Mini keeps it off the air and doesn't answer it. Any line from the P4 restarts a
 2-minute watchdog (`PIG_WATCH_MS`), which also runs from the Mini module's start. When it runs
 out, the Mini sends `PIG LOST BT TEMP=21.50 U=F` (the P4's last TEMP and U, when it sent any)
-and sends it again every 15 minutes (`PIG_LOST_EVERY_MS`) while the P4 stays silent. The first
+and sends it again while the P4 stays silent: every R seconds, the alarm repeat the P4's last
+heartbeat carried (`HB ... R=900`, 30 s to 20 min, pigalarm PR 11), or every 15 minutes
+(`PIG_LOST_EVERY_MS`) until a heartbeat has carried one. The first
 line from the P4 after that sends `PIG LINK OK` once, ahead of that line's own over.
 
 ## The K6's alarm
