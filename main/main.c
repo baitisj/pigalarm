@@ -1,5 +1,6 @@
 #include "alert_manager.h"
 #include "app_config.h"
+#include "bench_console.h"
 #include "ble_nus_client.h"
 #include "bme280_sensor.h"
 #include "bsp/display.h"
@@ -35,6 +36,9 @@ void app_main(void)
 
     /* 2. Start alert state machine & dispatch queue */
     alert_manager_init();
+
+    /* the bench's settings over the serial console (pig show, pig thresh C) */
+    bench_console_start();
 
     /* 3. Bring up MIPI-DSI 720x1280 display + GT911 touch via Waveshare BSP */
     bsp_display_cfg_t disp_cfg = {

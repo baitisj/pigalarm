@@ -2,6 +2,7 @@ idf_component_register(
     SRCS
         main.c
         app_config.c
+        bench_console.c
         bme280_sensor.c
         alert_manager.c
         wifi_manager.c
@@ -12,6 +13,7 @@ idf_component_register(
     INCLUDE_DIRS "."
     REQUIRES
         nvs_flash
+        esp_driver_uart
         esp_driver_i2c
         esp_timer
         esp_wifi

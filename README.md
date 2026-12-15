@@ -63,3 +63,13 @@ The header's own `SDA`/`SCL` pins (4 and 6) are GPIO7/GPIO8, the onboard bus sha
      build
    idf.py -B "build/$profile" -p /dev/ttyUSB0 flash monitor
    ```
+
+## Bench console (settings over the serial port)
+
+The console UART (115200 baud, the board's USB serial) takes two lines, ended by Enter:
+
+- `pig show`: prints the settings (threshold, hysteresis, re-alert interval, boot count)
+- `pig thresh C`: sets the alarm threshold in degrees C (-40.0 to 60.0), e.g. `pig thresh 12.5`,
+  saved like a change from the touchscreen
+
+The bench runner sends them with an `esp32.console` step's `send` list (blowfang `docs/bench-runner.md`).
