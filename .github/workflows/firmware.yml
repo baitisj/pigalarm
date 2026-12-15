@@ -46,7 +46,8 @@ jobs:
           profile=${{ matrix.profile }}
           b="build/$profile"
           args=(-B "$b" -D "SDKCONFIG=$PWD/$b/sdkconfig" -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.defaults.$profile")
-          idf.py "${args[@]}" build
+          # on a failure, keep going through every file so one run shows every error
+          idf.py "${args[@]}" build || { ninja -C "$b" -k 0 2>&1 | grep -E "error:|FAILED:" | grep -v "^ccache" | head -60; exit 1; }
           idf.py "${args[@]}" merge-bin -o pigalarm-merged.bin
           mkdir -p out
           cp "$b/pigalarm-merged.bin" "out/pigalarm-$profile.bin"
