@@ -2,11 +2,19 @@
 Cortex-M0, against test_k6_minilink's model of the FD6818's FSK modem and test_k6_midi's model
 of TIM1, with the far end sending what the UV-5R Mini relay (pigalarm's mini/pignus.c) sends:
 
-  - an ALERT packet rings: the speaker plays the wheeks (PWM on CCR4 at 16 kHz, the amplifier
-    on PB2 for the ring only), the flashlight on PB7 strobes, the LED is lit, and all is put back;
-  - the over's second copy (same sequence number) does not ring again; a new one does;
+  - an ALERT packet sets off the alarm (Jeff, 2026-12-15): the speaker plays the wheeks (PWM on
+    CCR4 at 16 kHz, the amplifier on PB2) over and over, the flashlight on PB7 strobes, the
+    display's backlight on PF7 blinks and the LED is lit, past PIG_SECONDS, until * is held 3 s
+    and then # 3 s on the keypad matrix; then all is put back. The screen shows TOO COLD and the
+    temperature in big letters (a 5x7 font at twice its size, in lcd_wf's bitmap) and the
+    directions at the bottom;
+  - * alone, # alone, # first, a short hold, or # too long after * does not silence it;
+  - FAULT, LOST (the Mini's BT LINK LOST) and TEST latch the same way; CLEAR and LINK OK ring once;
+    a newer alarm heard while ringing takes over the ring; a CLEAR heard then shows and the alarm
+    rings on;
+  - the over's second copy (same sequence number) is not taken again; a new one is;
   - a link packet that is not an alert (a K6 BEACON, an echo) is said and not rung;
-  - a key cuts a ring short; the module never keys the transmitter;
+  - the module never keys the transmitter;
   - -D PIG_HZ elsewhere (2 m, for the cross-band repeater later) tunes there;
   - the bench's armed build (-D PIG_ARM=1) waits for a key, sends its AG7EW cue, then listens,
     and without a go it never keys and never listens.
@@ -14,6 +22,7 @@ of TIM1, with the far end sending what the UV-5R Mini relay (pigalarm's mini/pig
 Run inside a blowfang checkout with pigrx.c, pigmsg.h and wheek.h copied to c/k6/mod/ (pigalarm's
 blowfang/install.sh does it). The link runs at 1200 baud (PIG_BAUD). SPDX-License-Identifier: MIT"""
 import os
+import re
 import sys
 
 import numpy as np
@@ -24,8 +33,10 @@ from test_k6_gw import BLOCK, build  # noqa: E402
 import test_k6_minilink as tm  # noqa: E402
 from test_k6_minilink import DATA, ECHO, frame  # noqa: E402
 
-TIM1, RCC, GPIOA = 0x40012C00, 0x40021000, 0x48000000
-SPK, LIGHT = 1 << 2, 1 << 7
+TIM1, RCC, GPIOA, GPIOC, GPIOF = 0x40012C00, 0x40021000, 0x48000000, 0x48000800, 0x48001400
+SPK, LIGHT, BACKLIGHT = 1 << 2, 1 << 7, 1 << 7
+ROW = {"*": 1 << 10, "#": 1 << 0}                # the keypad rows of * (PB10) and # (PB0), column PF6
+SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "c", "k6", "mod", "pigrx.c")
 
 
 BAUD = 1200                                     # pigrx.c PIG_BAUD: the Mini's link.h gear, REG_72 0x3065
@@ -77,8 +88,11 @@ class Board:
         self.gpioa = {0x00: 0x2800_0000, 0x08: 0x0C00_0000, 0x24: 0x0000_0110}
         self.armed = False
         self.ccr4 = []                   # (us, value)
-        self.pins = []                   # (us, "spk" | "light", on)
+        self.pins = []                   # (us, "spk" | "light" | "backlight", on)
         self.odr = 0
+        self.rows_low = set()            # the keypad rows driven low now
+        self.keypad = []                 # (from_us, to_us, "*" | "#") held on the matrix
+        self.backlight = True
 
     def tim_r(self, uc, off, size, st):
         if off == 0x10 and self.tim.get(0x00, 0) & 1:
@@ -101,14 +115,35 @@ class Board:
         return (lambda uc, off, size, st: d.get(off, 0)), (lambda uc, off, size, v, st: d.__setitem__(off, v))
 
     def gpiob(self, off, value, st):
-        assert off in (0x18, 0x28) and value in (SPK, LIGHT), (hex(off), value)
+        assert off in (0x18, 0x28) and value in (SPK, LIGHT, *ROW.values()), (hex(off), value)
         on = off == 0x18
+        if value in ROW.values():
+            (self.rows_low.discard if on else self.rows_low.add)(value)
+            return
         self.odr = self.odr | value if on else self.odr & ~value
         self.pins.append((st["us"], "spk" if value == SPK else "light", on))
 
+    def pb_idr(self, st):
+        return 0x10 | 1 << 14                      # PB4 (a row) and PB14 (Side 2 up) high
+
+    def gpioc_r(self, uc, off, size, st):
+        return 1 << 13 | 1 << 14 if off == 0x10 else 0   # Side 1 up, no column low
+
+    def gpiof_r(self, uc, off, size, st):
+        if off != 0x10:
+            return 0
+        low = any(a <= st["us"] < b and ROW[k] in self.rows_low for a, b, k in self.keypad)
+        return 0 if low else 1 << 6
+
+    def gpiof_w(self, uc, off, size, value, st):
+        assert off in (0x18, 0x28) and value == BACKLIGHT, (hex(off), value)
+        self.backlight = off == 0x18
+        self.pins.append((st["us"], "backlight", self.backlight))
+
     def mmio(self):
         return [(TIM1, 0x400, self.tim_r, self.tim_w), (RCC, 0x400, *self.reg("rcc")),
-                (GPIOA, 0x400, *self.reg("gpioa"))]
+                (GPIOA, 0x400, *self.reg("gpioa")), (GPIOC, 0x400, self.gpioc_r, lambda *a: None),
+                (GPIOF, 0x400, self.gpiof_r, self.gpiof_w)]
 
     def spans(self, pin):
         """(on_us, off_us) of each time the pin was high"""
@@ -123,15 +158,65 @@ class Board:
                 t = None
         return out
 
+    def offs(self, pin):
+        """the times the pin went low"""
+        return [us for us, p, on in self.pins if p == pin and not on]
 
-def play(air, keys=(), rx_hz=440_850_000, level=7, **defs):
+
+LAST = {}
+
+
+def play(air, keys=(), keypad=(), rx_hz=440_850_000, level=7, settings=None, read_us=20, **defs):
+    """keys: spans while the core says a key is down; keypad: (from_s, to_s, "*" | "#") held on the
+    matrix (also a key down for the core)"""
     code, entry = build("pigrx", **defs)
-    board, tx, led, tunes = Board(), {}, [], []
-    ret, said, regs, _ = run({**START, 0x47: 0x6140}, code=(code, entry), level=level, lcd={} if level >= 6 else None,
+    board, tx, led, tunes, lcd = Board(), {}, [], [], {} if level >= 6 else None
+    board.keypad = [(int(a * 1e6), int(b * 1e6), k) for a, b, k in keypad]
+    keys = list(keys) + [(a, b) for a, b, _ in board.keypad]
+    ret, said, regs, _ = run({**START, 0x47: 0x6140}, code=(code, entry), level=level, lcd=lcd,
                              spare=BLOCK - len(code), count=2_000_000_000, rx_hz=rx_hz, tx=tx, fsk=air,
-                             keys=keys, mmio=board.mmio(), gpiob=board.gpiob, led=led,
+                             keys=keys, mmio=board.mmio(), gpiob=board.gpiob, pb_idr=board.pb_idr, led=led,
+                             settings=settings, read_us=read_us,
                              tune=lambda hz, wide, us: tunes.append((hz, wide)))
+    LAST["lcd"] = lcd
     return ret, said, board, tx, led, tunes, regs
+
+
+def big_font():
+    """pigrx.c's big font: {char: 5 columns, bit 0 the top row}"""
+    src = open(SRC).read()
+    chars = re.search(r'BIG_CH\[\] = "([^"]*)"', src).group(1)
+    body = src[src.index("BIG[][5] = {"):]
+    body = body[:body.index("};")]
+    cols = [int(x, 16) for x in re.findall(r"0x([0-9A-F]{2})", body)]
+    return {c: cols[5 * i:5 * i + 5] for i, c in enumerate(chars)}
+
+
+def big_rows(top, bottom):
+    """the 30 bitmap rows (16 bytes each) of two big lines as pigrx.c draws them"""
+    font, bm = big_font(), [bytearray(16) for _ in range(30)]
+    for y0, text in ((0, top), (15, bottom)):
+        x = ((128 - (len(text) * 12 - 2)) >> 1) & ~1
+        for ch in text:
+            for c, col in enumerate(font[ch]):
+                for r in range(7):
+                    if col >> r & 1:
+                        for dx in (0, 1):
+                            for dy in (0, 1):
+                                px, py = x + 2 * c + dx, y0 + 2 * r + dy
+                                bm[py][px >> 3] |= 0x80 >> (px & 7)
+            x += 12
+    return [bytes(r) for r in bm]
+
+
+def frames_showing(top, bottom):
+    want = big_rows(top, bottom)
+    return [f for f in LAST["lcd"]["frames"] if f["wf"] == want]
+
+
+def quiet_keys(at):
+    """the silencing from at (s): * held 3.3 s, let go 0.5 s, # held 3.3 s"""
+    return [(at, at + 3.3, "*"), (at + 3.8, at + 7.1, "#")]
 
 
 def pig(seq, text):
@@ -145,41 +230,148 @@ def test_fits_a_module():
 
 
 @need_clang
-def test_alert_wheeks_and_strobes_once_per_over():
-    a = b"ALERT TEMP=1.20 THRESH=2.00"
+def test_alert_rings_until_star_then_hash():
+    a = b"ALERT TEMP=1.20 THRESH=2.00 U=F"
     air = LinkAir([(2_000_000, pig(1, a), False)])
-    ret, said, board, tx, led, tunes, regs = play(air, PIG_SECONDS=14)
+    ret, said, board, tx, led, tunes, regs = play(air, keypad=quiet_keys(20), PIG_SECONDS=14)
     assert ret == 1, said
     assert said[0] == "pig start hz=440850000 baud=1200" and not tunes   # the pager's own: no tune
     assert all({r: w.get(r) for r in LISTEN} == LISTEN for w in air.heard_with), air.heard_with
     assert "pig rx ALERT q=01 r=-40 w=1" in said and "pig t " + a.decode() in said
-    assert "pig ring ALERT k=0" in said
+    i = said.index("pig alarm ALERT")
+    assert said[i + 1] == "pig dup q=01", said                         # the copy, heard while ringing
+    assert said[i + 2] == "pig quiet *", said
+    q = [l for l in said if l.startswith("pig quiet ALERT ms=")]
+    assert len(q) == 1 and 23_000 < int(q[0].split("=")[1]) < 27_000, said   # from ~3.2 s to ~27 s
     assert said[-1] == "pig end rx=01 rings=01 bad=00", said
     assert "log" not in tx                                              # never keyed
-    # one ring: the amplifier on once, the samples a wheek's (a swing round 1000, inside the clip)
+    # one alarm, rung past PIG_SECONDS (14 s) until # had been held 3 s (at 26.8 s)
     spk = board.spans("spk")
     assert len(spk) == 1
     t_on, t_off = spk[0]
+    assert 2.5 < t_on / 1e6 < 4.5 and 26.8 < t_off / 1e6 < 27.5, (t_on, t_off)
     v = np.array([x for us, x in board.ccr4 if t_on <= us < t_off])
     assert v.min() >= 1000 - 900 and v.max() <= 1000 + 900 and v.max() - v.min() > 1200
-    secs = (t_off - t_on) / 1e6
-    assert 4.0 < secs < 6.5, secs                                        # "WW_L|WW_L|WW_L"
-    # the flashlight strobes through the ring, at about 8 Hz, and is dark after it
+    # wheeks all the way: no gap longer than a round's pauses
+    loud = np.array([us for us, x in board.ccr4 if t_on <= us < t_off and abs(x - 1000) > 300])
+    assert loud[0] - t_on < 200_000 and t_off - loud[-1] < 1_500_000 and np.diff(loud).max() < 1_200_000
+    # the flashlight strobes at about 8 Hz all through, and is dark after
     light = board.spans("light")
-    assert len(light) >= 25 and all(t_on - 50_000 <= a and b <= t_off + 50_000 for a, b in light)
+    assert len(light) >= 8 * 22 and all(t_on - 50_000 <= a and b <= t_off + 50_000 for a, b in light)
     assert not board.odr & LIGHT and not board.odr & SPK
+    # the backlight blinks about twice a second all through, and is on after
+    offs = board.offs("backlight")
+    assert len(offs) >= 2 * 22 and all(t_on - 50_000 <= t <= t_off for t in offs)
+    assert board.backlight
     assert [on for _, on in led] == [1, 0]
     # the chip's audio is back, TIM1 stopped, the pins as found
     assert regs[0x47] == 0x6140 and not board.tim.get(0x00, 0) & 1
     assert board.gpioa == {0x00: 0x2800_0000, 0x08: 0x0C00_0000, 0x24: 0x0000_0110}
     assert board.rcc[0x18] == 0x0000_0201
+    assert not board.rows_low
+    # the screen: TOO COLD and 34.2 F (1.20 C) in big letters, the limit, the directions
+    fr = frames_showing("TOO COLD", "34.2`F")
+    assert fr, [f["text"] for f in LAST["lcd"]["frames"]]
+    assert fr[0]["text"][0] == "PIGALARM 440.850" and fr[0]["text"][1] == "LIMIT 35.6 F"
+    assert fr[0]["text"][5] == "HOLD * 3S, THEN # 3S"
+    assert any(f["text"][5] == "NOW HOLD # FOR 3S" for f in fr)
+    end = LAST["lcd"]["frames"][-1]
+    assert end["text"][1] == "SILENCED" and end["text"][5] == "HOLD A KEY: END"
+    assert frames_showing("LISTENING", "")
+
+
+@need_clang
+def test_wrong_presses_do_not_silence():
+    air = LinkAir([(2_000_000, pig(1, b"FAULT BME280_LOST"), False)])
+    keypad = [(6, 8, "*"),                       # * only 2 s
+              (9, 13, "#"),                      # # first
+              (14, 17.5, "*"), (28.5, 32, "#"),  # # 11 s after * let go: too late
+              (33, 36.5, "*"), (37, 38, "#"),    # # only 1 s (then * again keeps the step open)
+              ] + quiet_keys(40)
+    ret, said, board, *_ = play(air, keypad=keypad, PIG_SECONDS=10)
+    assert said.count("pig quiet *") == 2 and said.count("pig quiet reset") == 1, said
+    q = [l for l in said if l.startswith("pig quiet FAULT")]
+    assert len(q) == 1 and ret == 1, said
+    t_on, t_off = board.spans("spk")[0]
+    assert 46.8 < t_off / 1e6 < 47.5, t_off
+    assert frames_showing("SENSOR", "FAULT")
+
+
+@need_clang
+def test_the_silencing_keys_do_not_end_it():
+    air = LinkAir([(2_000_000, pig(1, b"ALERT TEMP=1.20 THRESH=2.00 U=F"), False)])
+    keypad = [(10, 13.3, "*"), (13.8, 19, "#")]  # # held 2 s past the silence
+    ret, said, board, *_ = play(air, keypad=keypad, PIG_SECONDS=30)
+    assert ret == 1 and said[-1] == "pig end rx=01 rings=01 bad=00", said
+    # it ended at PIG_SECONDS, not when # had been held a second more
+    assert board.spans("spk")[0][1] / 1e6 < 17.5
+
+
+@need_clang
+def test_lost_link_latches_with_the_last_temperature():
+    air = LinkAir([(2_000_000, pig(1, b"LOST BT TEMP=18.20 U=F"), False)])
+    ret, said, *_ = play(air, keypad=quiet_keys(12), PIG_SECONDS=10)
+    assert "pig alarm LOST" in said and any(l.startswith("pig quiet LOST") for l in said), said
+    fr = frames_showing("BT LINK", "LOST!")
+    assert fr and fr[0]["text"][1] == "LAST 64.8 F", [f["text"] for f in LAST["lcd"]["frames"]]
+
+
+@need_clang
+def test_lost_link_without_a_temperature():
+    air = LinkAir([(2_000_000, pig(1, b"LOST BT TEMP=NA U=F"), False)])
+    ret, said, *_ = play(air, keypad=quiet_keys(12), PIG_SECONDS=10)
+    fr = frames_showing("BT LINK", "LOST!")
+    assert fr and fr[0]["text"][1] == "NO P4 FOR 2 MIN", [f["text"] for f in LAST["lcd"]["frames"]]
+
+
+@need_clang
+def test_a_newer_alarm_takes_over_and_a_clear_shows_while_ringing():
+    air = LinkAir([(2_000_000, pig(1, b"ALERT TEMP=1.20 THRESH=2.00 U=C"), False),
+                   (12_000_000, pig(2, b"LOST BT"), False),
+                   (22_000_000, pig(3, b"CLEAR TEMP=3.40 U=C"), False)])
+    ret, said, board, *_ = play(air, keypad=quiet_keys(32), PIG_SECONDS=10)
+    assert "pig rx LOST q=02 r=-40 w=1" in said and "pig rx CLEAR q=03 r=-40 w=1" in said, said
+    assert said.count("pig alarm ALERT") == 1 and not any(l.startswith("pig ring") for l in said), said
+    assert any(l.startswith("pig quiet LOST ms=") for l in said), said      # LOST took over the ring
+    assert len(board.spans("spk")) == 1
+    assert frames_showing("TOO COLD", "1.2`C") and frames_showing("BT LINK", "LOST!")
+    fr = frames_showing("TEMP OK", "3.4`C")
+    assert fr and fr[0]["text"][1] == "RINGING: BT LINK LOST", fr[0]["text"]
+
+
+@need_clang
+def test_clear_and_link_ok_ring_once():
+    air = LinkAir([(2_000_000, pig(5, b"CLEAR TEMP=3.40 U=F"), False),
+                   (12_000_000, pig(6, b"LINK OK"), False)])
+    ret, said, board, *_ = play(air, PIG_SECONDS=20)
+    assert ret == 2, said
+    assert "pig ring CLEAR" in said and "pig ring LINK" in said and not any("alarm" in l for l in said)
+    assert said[-1].startswith("pig end rx=02 rings=02"), said
+    assert len(board.spans("spk")) == 2 and not board.offs("backlight")
+    assert frames_showing("TEMP OK", "38.1`F") and frames_showing("BT LINK", "OK")
+
+
+@need_clang
+def test_test_latches_and_shows_the_temperature():
+    air = LinkAir([(2_000_000, pig(1, b"TEST TEMP=21.50 U=F"), False)])
+    ret, said, board, *_ = play(air, keypad=quiet_keys(8), PIG_SECONDS=5)
+    assert "pig alarm TEST" in said and any(l.startswith("pig quiet TEST") for l in said), said
+    assert frames_showing("TEST", "70.7`F")
+
+
+@need_clang
+def test_test_rings_once_when_not_latched():
+    air = LinkAir([(2_000_000, pig(1, b"TEST TEMP=21.50"), False)])
+    ret, said, board, *_ = play(air, PIG_SECONDS=9, PIG_LATCH_TEST=0)
+    assert "pig ring TEST" in said and ret == 1, said
+    assert frames_showing("TEST", "21.5`C")
 
 
 @need_clang
 def test_pitch_sweeps_up_like_a_wheek():
     air = LinkAir([(2_000_000, pig(1, b"TEST TEMP=21.50"), False)])
-    ret, said, board, *_ = play(air, PIG_SECONDS=9)
-    assert "pig ring TEST k=0" in said
+    ret, said, board, *_ = play(air, PIG_SECONDS=9, PIG_LATCH_TEST=0)
+    assert "pig ring TEST" in said
     t_on, t_off = board.spans("spk")[0]
     v = np.array([x for us, x in board.ccr4 if t_on <= us < t_off], float) - 1000
     start = np.argmax(np.abs(v) > 50)
@@ -195,13 +387,23 @@ def test_pitch_sweeps_up_like_a_wheek():
 
 
 @need_clang
-def test_second_copy_is_not_rung_but_a_new_alert_is():
-    air = LinkAir([(2_000_000, pig(5, b"FAULT BME280_LOST"), False),
-                   (18_000_000, pig(6, b"CLEAR TEMP=3.40"), False)])
-    ret, said, board, *_ = play(air, PIG_SECONDS=26)
-    assert ret == 2, said
-    assert "pig ring FAULT k=0" in said and "pig ring CLEAR k=0" in said
-    assert said[-1].startswith("pig end rx=02 rings=02"), said
+def test_the_wheek_keeps_its_pitch_while_listening():
+    """the alarm reads the receiver every 4th block (no wait), with the radio's 117 us reads"""
+    air = LinkAir([(2_000_000, pig(1, b"FAULT BME280_LOST"), False)])
+    ret, said, board, *_ = play(air, keypad=quiet_keys(8), PIG_SECONDS=5, read_us=117)
+    assert any(l.startswith("pig quiet FAULT") for l in said), said
+    t_on, t_off = board.spans("spk")[0]
+    us = np.array([u for u, x in board.ccr4 if t_on <= u < t_on + 2_000_000], float)
+    rate = (len(us) - 1) / ((us[-1] - us[0]) / 1e6)
+    assert 15_000 < rate < 16_500, rate
+
+
+@need_clang
+def test_second_copy_is_not_rung_but_a_new_one_is():
+    air = LinkAir([(2_000_000, pig(5, b"CLEAR TEMP=3.40"), False),
+                   (12_000_000, pig(6, b"CLEAR TEMP=3.50"), False)])
+    ret, said, board, *_ = play(air, PIG_SECONDS=20)
+    assert ret == 2 and said.count("pig ring CLEAR") == 2, said
     assert len(board.spans("spk")) == 2
 
 
@@ -209,30 +411,20 @@ def test_second_copy_is_not_rung_but_a_new_alert_is():
 def test_other_link_packets_are_said_not_rung():
     air = LinkAir([(2_000_000, frame(DATA, 1, b"K6 BEACON 00"), False),
                    (8_000_000, frame(ECHO, 2, b"E:PIG ALERT"), False),
-                   (14_000_000, pig(3, b"HELLO THERE"), False)])
-    ret, said, board, tx, *_ = play(air, PIG_SECONDS=20)
+                   (14_000_000, pig(3, b"HELLO THERE"), False),
+                   (20_000_000, pig(4, b"HB TEMP=1.00 U=F"), False)])
+    ret, said, board, tx, *_ = play(air, PIG_SECONDS=26)
     assert ret == 0 and not board.spans("spk") and "log" not in tx, said
     assert "pig other D q=01 n=0c" in said and "pig other E q=02 n=0b" in said
-    assert "pig other D q=03 n=0f" in said
+    assert "pig other D q=03 n=0f" in said and "pig other D q=04 n=14" in said
 
 
 @need_clang
 def test_either_byte_order_and_inverted():
-    air = LinkAir([(2_000_000, pig(1, b"TEST TEMP=21.50"), True),
-                   (10_000_000, bytes(x ^ 0xFF for x in pig(2, b"TEST TEMP=21.60")), False)])
+    air = LinkAir([(2_000_000, pig(1, b"CLEAR TEMP=21.50"), True),
+                   (10_000_000, bytes(x ^ 0xFF for x in pig(2, b"CLEAR TEMP=21.60")), False)])
     ret, said, *_ = play(air, PIG_SECONDS=18)
-    assert "pig rx TEST q=01 r=-40 w=2" in said and "pig rx TEST q=02 r=-40 w=3" in said, said
-
-
-@need_clang
-def test_a_key_silences_the_ring():
-    air = LinkAir([(2_000_000, pig(1, b"ALERT TEMP=0.50 THRESH=2.00"), False)])
-    # the first copy ends at about 3.2 s; a press 1.5 s into the ring
-    ret, said, board, *_ = play(air, keys=[(4_700_000, 4_900_000)], PIG_SECONDS=12)
-    assert "pig ring ALERT k=1" in said, said
-    t_on, t_off = board.spans("spk")[0]
-    assert (t_off - t_on) / 1e6 < 2.5
-    assert not board.odr & LIGHT
+    assert "pig rx CLEAR q=01 r=-40 w=2" in said and "pig rx CLEAR q=02 r=-40 w=3" in said, said
 
 
 @need_clang
@@ -243,7 +435,7 @@ def test_a_held_key_ends_it():
 
 @need_clang
 def test_two_metres_tunes_there():
-    air = LinkAir([(2_000_000, pig(1, b"TEST TEMP=21.50"), False)])
+    air = LinkAir([(2_000_000, pig(1, b"CLEAR TEMP=21.50"), False)])
     ret, said, board, tx, led, tunes, _ = play(air, PIG_SECONDS=9, PIG_HZ="145550000u")
     assert said[0] == "pig start hz=145550000 baud=1200" and tunes == [(145_550_000, 1)], (said, tunes)
     assert ret == 1
@@ -251,7 +443,7 @@ def test_two_metres_tunes_there():
 
 @need_clang
 def test_2400_build_still_reads_minilinks_rate():
-    air = LinkAir([(2_000_000, pig(1, b"TEST TEMP=21.50"), False)], baud=2400)
+    air = LinkAir([(2_000_000, pig(1, b"CLEAR TEMP=21.50"), False)], baud=2400)
     ret, said, *_ = play(air, PIG_SECONDS=9, PIG_BAUD=2400)
     assert said[0] == "pig start hz=440850000 baud=2400" and ret == 1, said
     assert air.heard_with[0][0x72] == 0x60CB and air.heard_with[0][0x58] == 0x00E9
@@ -259,16 +451,42 @@ def test_2400_build_still_reads_minilinks_rate():
 
 @need_clang
 def test_a_2400_packet_is_not_read_at_1200():
-    air = LinkAir([(2_000_000, pig(1, b"TEST TEMP=21.50"), False)], baud=2400)
+    air = LinkAir([(2_000_000, pig(1, b"CLEAR TEMP=21.50"), False)], baud=2400)
     ret, said, *_ = play(air, PIG_SECONDS=9)
     assert ret == 0 and not any(l.startswith("pig rx") for l in said), said
 
 
 @need_clang
 def test_runs_on_an_image_without_screen_or_led():
-    air = LinkAir([(2_000_000, pig(1, b"TEST TEMP=21.50"), False)])
-    ret, said, board, tx, led, *_ = play(air, level=2, PIG_SECONDS=9)
-    assert ret == 1 and not led and "pig ring TEST k=0" in said
+    air = LinkAir([(2_000_000, pig(1, b"ALERT TEMP=1.20 THRESH=2.00"), False)])
+    ret, said, board, tx, led, *_ = play(air, level=2, keypad=quiet_keys(8), PIG_SECONDS=5)
+    assert ret == 1 and not led and any(l.startswith("pig quiet ALERT") for l in said), said
+    assert board.offs("backlight") and board.backlight
+
+
+@need_clang
+def test_holds_the_backlight_setting_while_it_blinks():
+    air = LinkAir([(2_000_000, pig(1, b"ALERT TEMP=1.20 THRESH=2.00"), False)])
+    settings = {"light": 3}
+    ret, said, *_ = play(air, level=10, settings=settings, keypad=quiet_keys(8), PIG_SECONDS=5)
+    assert [(i, v, s) for _, i, v, s in settings["log"]] == [(0, -1, 0), (0, 0, 0), (0, 3, 0)]
+    assert settings["light"] == 3 and not settings.get("saves")
+
+
+@need_clang
+def test_bench_build_stops_by_itself():
+    air = LinkAir([(2_000_000, pig(1, b"LOST BT TEMP=NA U=F"), False),
+                   (30_000_000, pig(2, b"LINK OK"), False)])
+    ret, said, board, *_ = play(air, PIG_SECONDS=40, PIG_BENCH_QUIET_S=10)
+    q = [l for l in said if l.startswith("pig quiet LOST")]
+    assert len(q) == 1 and q[0].endswith(" bench") and 10_000 <= int(q[0].split("=")[1].split()[0]) < 16_000, said
+    assert "pig ring LINK" in said and ret == 2, said
+
+
+@need_clang
+def test_fits_with_room_for_its_state():
+    code, _ = build("pigrx")
+    assert BLOCK - len(code) > 1200, len(code)
 
 
 @need_clang
@@ -281,14 +499,15 @@ def test_armed_build_fits_a_module():
 def test_armed_key_go_cues_then_listens_and_rings():
     a = b"ALERT TEMP=1.20 THRESH=2.00"
     air = LinkAir([(9_000_000, pig(1, a), False)])
-    ret, said, board, tx, *_ = play(air, keys=[(1_000_000, 1_100_000)], PIG_ARM=1, PIG_SECONDS=12)
+    ret, said, board, tx, *_ = play(air, keys=[(1_000_000, 1_100_000)], keypad=quiet_keys(13), PIG_ARM=1,
+                                    PIG_SECONDS=12)
     assert said[:3] == [
         "ARM ready name=PIGALARM go=any dtmf=-1 cue=1 wait_s=1800",
         "ARM go via=key s=1",
         "ARM cue rc=0",
     ], said
     assert said[3] == "pig start hz=440850000 baud=1200", said
-    assert "pig ring ALERT k=0" in said and said[-1] == "pig end rx=01 rings=01 bad=00", said
+    assert "pig alarm ALERT" in said and said[-1] == "pig end rx=01 rings=01 bad=00", said
     assert ret == 1
     keyed = [e for e in tx["log"] if e[0] == "tx_on"]
     assert len(keyed) == 1, tx["log"]                                   # the cue, once
