@@ -1,5 +1,6 @@
 #include "bme280_sensor.h"
 
+#include <math.h>
 #include <string.h>
 #include "driver/gpio.h"
 #include "driver/i2c_master.h"
@@ -13,6 +14,11 @@ static const char *TAG = "bme280";
 
 #define BME280_REG_CHIP_ID      0xD0
 #define BME280_CHIP_ID_EXPECTED 0x60
+/* BMP280: same temperature and pressure registers and compensation, no humidity.
+ * 0x58 in production parts, 0x56/0x57 in early samples. HW-611 boards carry one. */
+#define BMP280_CHIP_ID          0x58
+#define BMP280_CHIP_ID_SAMPLE1  0x56
+#define BMP280_CHIP_ID_SAMPLE2  0x57
 #define BME280_REG_RESET        0xE0
 #define BME280_REG_CALIB_00     0x88
 #define BME280_REG_CALIB_H1     0xA1
@@ -80,6 +86,13 @@ static esp_err_t bme280_read_regs(uint8_t reg, uint8_t *out, size_t len)
     return err;
 }
 
+static uint8_t s_chip_id = 0;      /* the chip found: BME280_CHIP_ID_EXPECTED or a BMP280 id */
+
+static bool is_bmp280(uint8_t id)
+{
+    return id == BMP280_CHIP_ID || id == BMP280_CHIP_ID_SAMPLE1 || id == BMP280_CHIP_ID_SAMPLE2;
+}
+
 static esp_err_t bme280_probe_and_calibrate(void)
 {
     uint8_t chip_id = 0;
@@ -87,21 +100,24 @@ static esp_err_t bme280_probe_and_calibrate(void)
     if (err != ESP_OK) {
         return err;
     }
-    if (chip_id != BME280_CHIP_ID_EXPECTED) {
-        ESP_LOGW(TAG, "Unexpected chip ID: 0x%02X (expected 0x%02X)", chip_id, BME280_CHIP_ID_EXPECTED);
+    if (chip_id != BME280_CHIP_ID_EXPECTED && !is_bmp280(chip_id)) {
+        ESP_LOGW(TAG, "Unexpected chip ID: 0x%02X (BME280 0x60 or BMP280 0x58)", chip_id);
         return ESP_ERR_INVALID_RESPONSE;
     }
+    const bool humid = (chip_id == BME280_CHIP_ID_EXPECTED);
 
     uint8_t calib1[26] = {0};
     uint8_t calib2[7] = {0};
 
-    err = bme280_read_regs(BME280_REG_CALIB_00, calib1, sizeof(calib1));
+    err = bme280_read_regs(BME280_REG_CALIB_00, calib1, humid ? sizeof(calib1) : 24);
     if (err != ESP_OK) {
         return err;
     }
-    err = bme280_read_regs(BME280_REG_CALIB_H2, calib2, sizeof(calib2));
-    if (err != ESP_OK) {
-        return err;
+    if (humid) {
+        err = bme280_read_regs(BME280_REG_CALIB_H2, calib2, sizeof(calib2));
+        if (err != ESP_OK) {
+            return err;
+        }
     }
 
     s_calib.dig_T1 = (uint16_t)(calib1[0] | (calib1[1] << 8));
@@ -125,18 +141,23 @@ static esp_err_t bme280_probe_and_calibrate(void)
     s_calib.dig_H5 = (int16_t)((calib2[5] << 4) | (calib2[4] >> 4));
     s_calib.dig_H6 = (int8_t)calib2[6];
 
-    /* Configure 1x humidity oversampling, IIR filter off, sleep mode until forced read */
-    err = bme280_write_reg(BME280_REG_CTRL_HUM, 0x01);
-    if (err != ESP_OK) {
-        return err;
+    /* Configure 1x humidity oversampling (BME280 only), IIR filter off, sleep mode until forced read */
+    if (humid) {
+        err = bme280_write_reg(BME280_REG_CTRL_HUM, 0x01);
+        if (err != ESP_OK) {
+            return err;
+        }
     }
     err = bme280_write_reg(BME280_REG_CONFIG, 0x00);
     if (err != ESP_OK) {
         return err;
     }
 
+    s_chip_id = chip_id;
     s_calibrated = true;
-    ESP_LOGI(TAG, "BME280 calibrated (addr=0x%02X, port=%d, SDA=%d, SCL=%d, %d Hz)",
+    ESP_LOGI(TAG, "%s (chip ID 0x%02X) calibrated (addr=0x%02X, port=%d, SDA=%d, SCL=%d, %d Hz)",
+             humid ? "BME280" : "BMP280, no humidity",
+             chip_id,
              CONFIG_PIGALARM_BME280_I2C_ADDR,
              CONFIG_PIGALARM_BME280_I2C_PORT,
              CONFIG_PIGALARM_BME280_SDA_GPIO,
@@ -286,7 +307,7 @@ esp_err_t bme280_sensor_read(bme280_reading_t *out)
     /* Verify chip ID is still responding to catch hot-disconnects */
     uint8_t chip_id = 0;
     esp_err_t err = bme280_read_regs(BME280_REG_CHIP_ID, &chip_id, 1);
-    if (err != ESP_OK || chip_id != BME280_CHIP_ID_EXPECTED) {
+    if (err != ESP_OK || chip_id != s_chip_id) {
         s_calibrated = false;
         s_consecutive_errors++;
         out->consecutive_errors = s_consecutive_errors;
@@ -299,7 +320,10 @@ esp_err_t bme280_sensor_read(bme280_reading_t *out)
     }
 
     /* Trigger forced measurement: 1x temp, 1x pressure, forced mode (0x25) */
-    err = bme280_write_reg(BME280_REG_CTRL_HUM, 0x01);
+    const bool humid = (s_chip_id == BME280_CHIP_ID_EXPECTED);
+    if (humid) {
+        err = bme280_write_reg(BME280_REG_CTRL_HUM, 0x01);
+    }
     if (err == ESP_OK) {
         err = bme280_write_reg(BME280_REG_CTRL_MEAS, 0x25);
     }
@@ -314,7 +338,7 @@ esp_err_t bme280_sensor_read(bme280_reading_t *out)
     vTaskDelay(pdMS_TO_TICKS(20));
 
     uint8_t raw[8] = {0};
-    err = bme280_read_regs(BME280_REG_DATA_START, raw, sizeof(raw));
+    err = bme280_read_regs(BME280_REG_DATA_START, raw, humid ? sizeof(raw) : 6);
     if (err != ESP_OK) {
         s_calibrated = false;
         s_consecutive_errors++;
@@ -351,7 +375,7 @@ esp_err_t bme280_sensor_read(bme280_reading_t *out)
     out->valid = true;
     out->temperature_c = temp_c;
     out->pressure_pa = press_pa;
-    out->humidity_rh = hum_rh;
+    out->humidity_rh = humid ? hum_rh : NAN;
     out->consecutive_errors = 0;
     return ESP_OK;
 }
