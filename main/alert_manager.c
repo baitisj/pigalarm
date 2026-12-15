@@ -108,7 +108,7 @@ static void alert_dispatch_task(void *arg)
 
         if (job.kind == DISPATCH_HEARTBEAT) {
             char hb[48];
-            snprintf(hb, sizeof(hb), "HB TEMP=%s U=%s\n", t, unit);
+            snprintf(hb, sizeof(hb), "HB TEMP=%s U=%s R=%lu\n", t, unit, (unsigned long)cfg.realert_s);
             if (ble_nus_client_send(hb) == ESP_OK) {
                 ESP_LOGI(TAG, "Heartbeat -> BLE: %.*s", (int)strlen(hb) - 1, hb);
             }
@@ -242,7 +242,7 @@ void alert_manager_process_reading(const bme280_reading_t *reading)
     app_config_get(&cfg);
     const float thresh_c = decic_to_c(cfg.threshold_decic);
     const float clear_c = decic_to_c(cfg.threshold_decic + cfg.hysteresis_decic);
-    const int64_t realert_us = (int64_t)cfg.realert_min * 60LL * 1000000LL;
+    const int64_t realert_us = (int64_t)cfg.realert_s * 1000000LL;
     const int64_t now_us = esp_timer_get_time();
 
     xSemaphoreTake(s_lock, portMAX_DELAY);
