@@ -16,15 +16,30 @@ PigAlarm matches peers advertising either the NUS 128-bit Service UUID or a loca
 
 All commands are ASCII, newline-terminated (`\n`), and always use **MKS (°C)** values:
 
-| Command | Meaning | Suggested Blowfang Action |
+| Command | Meaning | What the Mini (`blowfang/mini/pignus.c`) does |
 | --- | --- | --- |
-| `ALERT TEMP=1.20 THRESH=2.00\n` | Temperature dropped to/below threshold (or periodic re-alert) | Key 70 cm PTT → cross-band 2 m repeater, send slow-FSK freeze-alarm frame + CW ID |
-| `FAULT BME280_LOST\n` | BME280 I2C sensor disconnected / unresponsive | Key 70 cm PTT, send slow-FSK sensor-fault frame + CW ID |
-| `CLEAR TEMP=3.40\n` | Alarm condition cleared (sensor healthy & above hysteresis) | Optional: send slow-FSK all-clear frame + CW ID |
-| `TEST TEMP=21.50\n` | Manual "Test Alert" pressed on touchscreen | Key 70 cm PTT, send slow-FSK test frame + CW ID |
+| `ALERT TEMP=1.20 THRESH=2.00\n` | Temperature dropped to/below threshold (or periodic re-alert) | Sends `PIG ALERT ...` on 440.850; the K6 strobes and wheeks |
+| `FAULT BME280_LOST\n` | BME280 I2C sensor disconnected / unresponsive | Sends `PIG FAULT ...` |
+| `CLEAR TEMP=3.40\n` | Alarm condition cleared (sensor healthy & above hysteresis) | Sends `PIG CLEAR ...`; the K6 chirps softly |
+| `TEST TEMP=21.50\n` | Manual "Test Alert" pressed on touchscreen | Sends `PIG TEST ...`; the K6 wheeks once |
 
-## Cross-Band 2 m Slow-FSK Notes
+## Replies from the Mini (NUS TX notifications)
 
-- **TX Lead-in:** Transmit ~500–1000 ms of carrier (with CTCSS if required) + alternating `1010` preamble before the sync word so the 50 W cross-band repeater's squelch/CTCSS and TX turnaround do not clip the start of the frame.
-- **Audio Tones:** Keep mark/space tones comfortably inside the FM voice passband (e.g., 1200 Hz / 2200 Hz or 800 Hz / 1600 Hz) to avoid CTCSS high-pass attenuation and pre-emphasis roll-off.
-- **Part 97 ID:** Append a short CW callsign ID using the same tone generator at the end of each transmission.
+If the P4 enables notifications on `6E400003-...`, the Mini answers each line:
+
+| Line | Meaning |
+| --- | --- |
+| `TX q=01 PIG ALERT TEMP=1.20 THRESH=2.00` | An over begins (`q` is the packet's sequence number) |
+| `TX OK q=01` | It went out, ending in AG7EW in Morse |
+| `TX ERR q=01 r=-2` | -2: the channel stayed busy for 15 s. -3: the image refused to key (battery, band). -4: stopped |
+| `RX D q=05 ...` | A link packet was heard on 440.850 |
+| `ERR NOT RELAYED` | The line was not a PigAlarm alert, so nothing was sent |
+
+The P4 doesn't subscribe to these yet. They're there for bench work (nRF Connect, hamlet) and for a later P4 change.
+
+## On the Air
+
+See [RADIO_RELAY.md](RADIO_RELAY.md): 440.850 MHz, the chips' own 2400 baud FSK (blowfang's
+70 cm link packet), the Mini at power step 0, and every over ending in AG7EW in Morse. The
+earlier plan for slow AFSK through a 2 m cross-band repeater is now stage 2, and that page says
+what to measure first.

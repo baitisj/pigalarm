@@ -4,7 +4,7 @@ Freeze-alarm and temperature monitoring system built for the **Waveshare ESP32-P
 
 When a **BME280** temperature sensor drops below a touchscreen-adjustable threshold—or loses I2C connection—PigAlarm notifies:
 1. **Mobile phones** via **ntfy** (HTTPS POST with urgent priority)
-2. **2 m ham radio** via **BLE Nordic UART Service (NUS)** to a **Blowfang** UV-5R Mini HT (70 cm → 50 W cross-band repeater → 2 m slow-FSK alert)
+2. **Ham radio** via **BLE Nordic UART Service (NUS)** to a **Blowfang** UV-5R Mini HT, which relays each alert as a low-power 440.850 MHz FSK packet to a UV-K6 that strobes its flashlight and wheeks like a guinea pig (see [docs/RADIO_RELAY.md](docs/RADIO_RELAY.md); a 2 m cross-band repeater stage comes next)
 
 Internally, all measurements, thresholds, trend buffers, NVS storage, and BLE commands use **MKS units** (`°C`, `Pa`, `% RH`). A lower-left touchscreen toggle switches the UI between **°C (MKS)** and **°F (Freedom Units)**:
 - Tap the **Eagle** icon (shown in `°C` mode) to switch to **°F (Freedom Units)**
@@ -16,6 +16,7 @@ Internally, all measurements, thresholds, trend buffers, NVS storage, and BLE co
 - **Alert State Machine:** Configurable threshold (persisted in NVS), clear hysteresis, periodic re-alerts while active, **Silence** toggle, and a **Test Alert** button.
 - **720 × 1280 LVGL v9 Dashboard:** Live status badges (`Wi-Fi`, `BLE HT`, `BME280`), large temperature/humidity/pressure card, rolling 120-sample trend chart with threshold line, `-`/`+` threshold controls, and lower-left Eagle/Globe unit toggle.
 - **BLE NUS Client:** Connects to Blowfang's Nordic UART Service (`6E400001-...`). See [docs/BLE_PROTOCOL.md](docs/BLE_PROTOCOL.md).
+- **Radio Relay (`blowfang/`):** The UV-5R Mini's NUS-to-70 cm relay module and the K6's alert receiver, built inside a [blowfang](https://github.com/baitisj/blowfang) checkout. See [docs/RADIO_RELAY.md](docs/RADIO_RELAY.md).
 
 ## Hardware Wiring (BME280)
 

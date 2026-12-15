@@ -1,0 +1,108 @@
+# Radio relay: PigAlarm → UV-5R Mini → 70 cm FSK → K6
+
+Stage 1 of getting a PigAlarm alert onto a handheld radio (Jeff, 2026-12-15). When the
+greenhouse gets too cold, a Baofeng UV-K6 on the 70 cm data link strobes its flashlight and
+wheeks like a guinea pig.
+
+```
+ESP32-P4 PigAlarm ──BLE NUS──▶ UV-5R Mini ──440.850 MHz, 2400 Bd FSK, pa 0──▶ UV-K6
+ (main/, unchanged)            blowfang/mini/pignus.c                         blowfang/k6/pigrx.c
+ "ALERT TEMP=1.20 ..."         "PIG ALERT TEMP=1.20 ..." + AG7EW in Morse     flashlight + wheeks
+```
+
+Everything radio-side builds inside a [blowfang](https://github.com/baitisj/blowfang)
+checkout, against that repository's existing 70 cm link (`c/k6/mod/minilink.h`,
+`radios/uv5rmini/mod/link.h`). `blowfang/install.sh BLOWFANG_DIR` copies the files into place.
+
+## The pieces
+
+| File | Runs on | What it does |
+| --- | --- | --- |
+| `main/ble_nus_client.c` (existing) | ESP32-P4 | Connects to the Mini as a NUS central and writes `ALERT` / `FAULT` / `CLEAR` / `TEST` lines (docs/BLE_PROTOCOL.md). No change was needed. |
+| `blowfang/nusimg.c`, `bt_nus.h` (Gemini's) | Mini | NUS GATT server on image 8's own Bluetooth controller (module level 5). |
+| `blowfang/mini/pignus.c` | Mini | `nusimg.c` with `-D BT_APP`: each alert line goes out as one link over. 8.8 KB module. |
+| `blowfang/pigmsg.h` | Mini, K6 | The packet's data: `PIG ` and the line, upper case, at most 40 bytes. |
+| `blowfang/k6/pigrx.c` | K6 | Listens, and on an alert strobes the flashlight and plays the wheeks. 4.7 KB module, receive only. |
+| `blowfang/wheek.h` | K6, PC | The guinea pig synthesizer. |
+| `blowfang/tools/pig_kiss.py` | bench | Sends a test alert through any KISS modem port (the Pluto's `tnc`). |
+
+## On the air
+
+- **Frequency:** 440.850 MHz (minilink.h `ML_HZ`), the frequency the K6 pager and the Mini's
+  link already use.
+- **Modulation:** the chips' own FSK modems, PHY D: plain 2-FSK at 2400 baud. A packet is 64
+  bytes (magic, type, sequence, length, 40 data bytes, the call sign, CRC-16), PN9-whitened,
+  behind 64 bytes of preamble and the sync word `07 6B 3E 36`.
+- **Power:** the Mini keys at power step 0 (`PIG_PA`), with the amplifier and transmit
+  switches off, so only the BK4829's own leak goes out. That covers a bench or a room. Raise it
+  with `-D PIG_PA=n` once the K6 or the repeater is further away (the image clamps it to the
+  stock LOW power's bias).
+- **Station ID (97.119):** each over (link.h's) is half a second of clear channel, a 500 ms
+  lead, the packet twice, then **AG7EW in Morse** on the tone generator, all inside the image's
+  10 s key-up. The Mini sends only on an alert, so every transmission IDs at its end and none
+  comes near 10 minutes. The data is plain ASCII with the call sign in it too, so nothing
+  obscures the message (97.113).
+- **Third-party traffic:** the alerts are Jeff's own station telemetry to Jeff's own radio.
+
+## The K6's ring
+
+| Kind | Ring (`W` wheek, `L` long wheek, `C` soft chirp, `_` 100 ms, `\|` 500 ms) | Length |
+| --- | --- | --- |
+| ALERT | `WW_L\|WW_L\|WW_L` | 4.5 s |
+| FAULT | `W_W_W\|W_W_W` | 3 s |
+| TEST | `W_L` | 0.9 s |
+| CLEAR | `C_C` | 0.3 s |
+
+The flashlight (PB7) strobes at about 8 Hz for the whole ring, and the green LED stays lit.
+Pressing a key silences the ring. Each over carries its packet twice, and the second copy (same
+sequence number) does not ring again. Every ring can be changed at build time
+(`-D PIG_RING_ALERT='"WW_L"'`).
+
+The wheek sweeps from about 1.1 kHz up to 2.9 kHz in a quarter second, with its 2nd harmonic,
+a 28 Hz vibrato of about 3 %, a little breath noise at the start, and a short fall at the end.
+It plays through midi.c's audio path (TIM1_CH4 PWM on PA11 at 16 kHz samples, PB2 the
+amplifier, the FD6818's AF muted while it plays), and everything is put back afterwards. To hear
+it, `blowfang/host/run_tests.sh` writes `build/wheek.wav`, sample for sample what the K6 plays.
+
+## Moving the K6 to 2 m (stage 2)
+
+`pigrx.c` listens on `PIG_HZ`. When that isn't the pager's own frequency, it tunes there for as
+long as it runs (`-D PIG_HZ=145550000u`), and the radio goes back to 440.850 when it returns.
+The Mini stays on 440.850 as the repeater's input.
+
+Before relying on it, measure one thing: 2400 baud chip FSK has to survive the repeater's FM
+audio path (its de-emphasis and pre-emphasis, the 300 Hz high-pass behind CTCSS, and the hang
+time). If it doesn't, the fallback is AFSK in the voice passband (1200/2200 Hz). The K6's IF
+softmodem (blowfang docs/k6-if-modem.md) already decodes that, so the change would stay in the
+two modules.
+
+## Testing
+
+`blowfang/host/run_tests.sh BLOWFANG_DIR` runs everything that needs no radio. CI runs the
+same thing (`.github/workflows/radio-relay.yml`) against a pinned blowfang commit:
+
+1. `host/pig_host.c`: the payload rules and the wheek (length, peak, an upward pitch sweep), and
+   it writes the preview WAV.
+2. `nus_host.c` (Gemini's): the NUS GATT server against the P4's NimBLE discovery.
+3. `host/pignus_host.c`: the Mini module against a model of the image and the BK4829
+   transmitter. It checks that an ALERT line becomes one over at pa 0, the packet twice
+   (decoded with minilink.h's own `ml_open`), AG7EW in Morse, only modem and tone registers
+   written while keyed, `TX OK` back to the P4, other lines refused, overs in order, a busy
+   channel (`r=-2`) and a refused key-up (`r=-3`).
+4. `tests/test_k6_pigrx.py`: the K6 module on blowfang's emulated Cortex-M0 with its FSK modem
+   and TIM1 models. It checks that the ring plays, the pitch sweeps up, the flashlight strobes
+   and goes dark, everything is restored, copies are not rung twice, other packets are ignored,
+   either byte order and inverted bits are read, a key silences the ring, a held key ends the
+   module, 2 m tunes, and it runs on an image without a screen or LED.
+5. With `PI32V2_BIN` set, the Mini module is built by blowfang's `mini_mod.py` with the pinned
+   pi32v2-llvm, which also runs its check for the compiler's known faults.
+
+### On the bench (not done yet)
+
+1. K6 alone: run `pigrx` on the K6, run the Pluto as the link's far end
+   (`python3 tools/pluto_bench.py tnc --kiss-port 8130 --cmd-port 8330`), then
+   `python3 tools/pig_kiss.py ALERT TEMP=1.20 THRESH=2.00`.
+2. Mini alone: run `pignus` on the Mini (image 8 or later) and `linkrx` or `minilink` on the
+   other radio, and write `ALERT TEMP=1.20 THRESH=2.00` to the Mini's NUS from a phone (nRF
+   Connect) or hamlet.
+3. The whole chain: the P4's Test Alert button.

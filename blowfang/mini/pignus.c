@@ -1,0 +1,175 @@
+/* pignus.c: the UV-5R Mini as PigAlarm's radio relay. The ESP32-P4 PigAlarm connects over BLE
+ * Nordic UART Service (nusimg.c, on image 8's own controller: module level 5, api->bt) and
+ * writes its alert lines (docs/BLE_PROTOCOL.md); the Mini sends each one on 440.850 MHz as a data
+ * packet of blowfang's 70 cm link (mod/link.h, c/k6/mod/minilink.h: 64 bytes through the
+ * BK4829's own FSK modem, PHY D, plain FSK at 2400 baud), where a K6 running pigrx.c hears it,
+ * strobes its flashlight and wheeks.
+ *
+ * Very low power: an over goes out at PIG_PA, the image's power step, 0 by default: the
+ * amplifier and the transmit switches off, only the chip's own leak (link.h, "a bench's
+ * worth"). Raise it with -D PIG_PA=n (clamped by the image to the stock LOW power's bias) once
+ * the K6 or the cross-band repeater is further away.
+ *
+ * Station ID (97.119): every over is link.h's: the channel clear for half a second first, a
+ * lead, the packet twice, then AG7EW in Morse on the tone generator, all inside the image's
+ * 10 s key-up. The Mini sends only when the P4 has an alert, so each transmission identifies at
+ * its end and none runs near 10 minutes. The packet's data is the alert in plain ASCII and
+ * carries the call sign too (minilink.h bytes 46..50): nothing is encoded to obscure it.
+ *
+ * What it relays: pigmsg.h. "ALERT ...", "FAULT ...", "CLEAR ...", "TEST ..." lines go out as
+ * "PIG ALERT TEMP=1.20 THRESH=2.00" and so on; anything else is answered "ERR NOT RELAYED" and
+ * stays off the air. Lines that come in while an over is going wait in nusimg.c's queue (8) and
+ * go out one over each, in order.
+ *
+ * Back to the P4 over NUS TX (notifications), one line each:
+ *   TX q=01 PIG ALERT TEMP=1.20 THRESH=2.00     an over begins (q: the packet's sequence number)
+ *   TX OK q=01                                  it went out
+ *   TX ERR q=01 r=-2                            -2 the channel stayed busy 15 s, -3 the image
+ *                                               refused to key (battery, band), -4 stopped
+ *   RX D q=05 K6 SAYS HI                        a link packet heard on 440.850 (data as text)
+ *   ERR NOT RELAYED                             a line that is not a PigAlarm alert
+ * And on the cable: "pig start", "pig tx q=01 r=0", "pig rx D q=05 n=0a", "pig end tx=.. rx=..".
+ *
+ * Build (inside blowfang/radios/uv5rmini, with this file, nusimg.c, bt_nus.h and pigmsg.h copied
+ * to mod/; pigalarm's blowfang/install.sh does it):
+ *   python3 tools/mini_mod.py build --level 5 mod/pignus.c
+ * SPDX-License-Identifier: MIT */
+#define BT_APP 1
+#ifndef NUS_NAME
+#define NUS_NAME "BLOWFANG PIG"         /* PigAlarm matches "Blowfang" (any case) or the NUS UUID */
+#endif
+#include "bt_nus.h"
+#include "nusimg.c"
+#include "link.h"
+#include "pigmsg.h"
+
+#if MM_NEED_LEVEL < 5
+#error "pignus.c needs image 8's Bluetooth (level 5) and its transmitter: build it --level 5"
+#endif
+
+#ifndef PIG_PA
+#define PIG_PA 0u                       /* the image's power step for an over: 0, the amplifier off */
+#endif
+
+static link_t pig_l;
+static link_tx_t pig_x;
+static int pig_busy, pig_kind_last;
+static uint8_t pig_seq, pig_q;
+static uint32_t pig_n_tx, pig_n_err, pig_n_rx, pig_n_skip, pig_show_t;
+
+static char *pig_hex2(char *p, uint32_t v) {
+  *p++ = "0123456789abcdef"[(v >> 4) & 15];
+  *p++ = "0123456789abcdef"[v & 15];
+  return p;
+}
+
+static void pig_screen(uint32_t now, int force) {
+  static char l2[11], l3[11];
+  static const char *text[4] = {"PIGALARM", 0, 0, l3};
+  char *p;
+  if (!A->lines || (!force && now - pig_show_t < 1000u)) return;
+  pig_show_t = now;
+  text[1] = pig_busy ? "ON AIR" : bt_nus_connected() ? "P4 LINKED" : "WAITING P4";
+  p = mm_put(l2, pig_kind_last ? pig_word(pig_kind_last) : "NO ALERT");
+  *p = 0;
+  text[2] = l2;
+  p = pig_hex2(mm_put(l3, "TX "), pig_n_tx);
+  p = pig_hex2(mm_put(p, " E "), pig_n_err);
+  *p = 0;
+  A->lines(text, 4);
+}
+
+int bt_app_start(const mm_api_t *api) {
+  char t[48];
+  link_arm(api, &pig_l);
+  mm_int(mm_put(t, "pig start " NUS_NAME " pa="), (int32_t)PIG_PA);
+  say_fast(t);
+  pig_screen(api->ms(), 1);
+  return 0;
+}
+
+/* an over has ended: tell the P4 and the cable */
+static void pig_over_done(void) {
+  char t[32], *p;
+  int r = pig_x.r;
+  if (r) pig_n_err++;
+  else pig_n_tx++;
+  p = pig_hex2(mm_put(t, r ? "TX ERR q=" : "TX OK q="), pig_q);
+  if (r) p = mm_int(mm_put(p, " r="), r);
+  *p++ = '\n';
+  *p = 0;
+  bt_nus_send(t);
+  p = pig_hex2(mm_put(t, "pig tx q="), pig_q);
+  mm_int(mm_put(p, " r="), r);
+  say_fast(t);
+}
+
+/* a packet heard on the link: to the P4 as text */
+static void pig_heard(void) {
+  char t[ML_MAX + 16], *p;
+  const uint8_t *k = pig_l.pkt;
+  int n = k[3];
+  pig_n_rx++;
+  p = mm_put(t, "RX ");
+  *p++ = k[1] == ML_ECHO ? 'E' : k[1] == ML_DATA ? 'D' : '?';
+  p = pig_hex2(mm_put(p, " q="), k[2]);
+  *p++ = ' ';
+  for (int i = 0; i < n && i < ML_MAX; i++) *p++ = (char)(k[4 + i] >= ' ' && k[4 + i] <= '~' ? k[4 + i] : '.');
+  *p++ = '\n';
+  *p = 0;
+  bt_nus_send(t);
+}
+
+int bt_app_poll(uint32_t now) {
+  const mm_api_t *api = A;
+  char line[BT_NUS_LINE_MAX], t[PIG_DATA_MAX + 12], *p;
+  uint8_t d[PIG_DATA_MAX];
+  int n;
+
+  if (pig_busy) {
+    if (!link_tx_step(api, &pig_l, &pig_x)) {
+      pig_busy = 0;
+      pig_over_done();
+      pig_screen(now, 1);
+    }
+    return 0;
+  }
+
+  if (link_poll(api, &pig_l)) pig_heard();
+
+  if (bt_nus_pop_line(line, (int)sizeof line) > 0) {
+    n = pig_from_line(line, d);
+    if (!n) {
+      pig_n_skip++;
+      bt_nus_send("ERR NOT RELAYED\n");
+    } else {
+      pig_kind_last = pig_parse(d, n);
+      pig_q = ++pig_seq;
+      link_tx_begin(api, &pig_x, ML_DATA, pig_q, d, n, PIG_PA);
+      pig_busy = 1;
+      p = pig_hex2(mm_put(t, "TX q="), pig_q);
+      *p++ = ' ';
+      for (int i = 0; i < n; i++) *p++ = (char)d[i];
+      *p++ = '\n';
+      *p = 0;
+      bt_nus_send(t);
+      pig_screen(now, 1);
+    }
+  }
+  pig_screen(now, 0);
+  return 0;
+}
+
+void bt_app_end(void) {
+  char t[64], *p;
+  if (pig_busy) {
+    link_tx_end(A, &pig_l, &pig_x, -4);
+    pig_busy = 0;
+  }
+  link_off(A, &pig_l);
+  p = mm_int(mm_put(t, "pig end tx="), (int32_t)pig_n_tx);
+  p = mm_int(mm_put(p, " err="), (int32_t)pig_n_err);
+  p = mm_int(mm_put(p, " rx="), (int32_t)pig_n_rx);
+  mm_int(mm_put(p, " skip="), (int32_t)pig_n_skip);
+  A->say(t);
+}
