@@ -1,0 +1,127 @@
+/* pig_host.c: PC host test for pigmsg.h (the alert on the 70 cm link) and wheek.h (the K6's
+ * guinea pig), and a preview of the wheek: with a file name it writes the K6's ALERT ring,
+ * "WW_L|WW_L|WW_L", as a 16 kHz mono WAV, sample for sample what pigrx.c puts on the speaker's
+ * PWM (before its RC filter and the speaker).
+ *
+ *   gcc -std=c11 -Wall -Werror -I blowfang blowfang/host/pig_host.c -o /tmp/pig_host -lm
+ *   /tmp/pig_host [wheek.wav]
+ * SPDX-License-Identifier: MIT */
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "pigmsg.h"
+#include "wheek.h"
+
+static int fails;
+static void check(int ok, const char *what) {
+  printf("%s %s\n", ok ? "ok  " : "FAIL", what);
+  if (!ok) fails++;
+}
+
+static int from_line_is(const char *line, const char *want) {
+  uint8_t d[PIG_DATA_MAX + 1];
+  int n = pig_from_line(line, d);
+  if (!want) return n == 0;
+  return n == (int)strlen(want) && !memcmp(d, want, (size_t)n);
+}
+
+static void test_pigmsg(void) {
+  check(from_line_is("ALERT TEMP=1.20 THRESH=2.00", "PIG ALERT TEMP=1.20 THRESH=2.00"), "ALERT line relayed");
+  check(from_line_is("FAULT BME280_LOST", "PIG FAULT BME280_LOST"), "FAULT line relayed");
+  check(from_line_is("CLEAR TEMP=3.40", "PIG CLEAR TEMP=3.40"), "CLEAR line relayed");
+  check(from_line_is("TEST TEMP=21.50", "PIG TEST TEMP=21.50"), "TEST line relayed");
+  check(from_line_is("TEST", "PIG TEST"), "a bare word is enough");
+  check(from_line_is("  alert temp=-12.34 thresh=-10.00  ", "PIG ALERT TEMP=-12.34 THRESH=-10.00"),
+        "spaces trimmed, folded to upper case");
+  check(from_line_is("ALERTED", 0), "a longer word is not ALERT");
+  check(from_line_is("HELLO", 0) && from_line_is("", 0) && from_line_is(0, 0), "other lines stay off the air");
+  check(from_line_is("TEST \x01\x7f", "PIG TEST ??"), "unprintable bytes become ?");
+  {
+    uint8_t d[PIG_DATA_MAX + 8];
+    int n = pig_from_line("ALERT TEMP=-123.456789 THRESH=-100.000000 EXTRA", d);
+    check(n == PIG_DATA_MAX && pig_parse(d, n) == PIG_ALERT, "cut at the link's 40 bytes, still an ALERT");
+  }
+  {
+    const uint8_t a[] = "PIG ALERT TEMP=1.20", b[] = "PIG CLEAR", c[] = "K6 BEACON 00", e[] = "E:PIG ALERT",
+                  f[] = "PIG HELLO";
+    check(pig_parse(a, sizeof a - 1) == PIG_ALERT && pig_parse(b, sizeof b - 1) == PIG_CLEAR,
+          "K6 side: kinds parsed");
+    check(!pig_parse(c, sizeof c - 1) && !pig_parse(e, sizeof e - 1) && !pig_parse(f, sizeof f - 1) &&
+              !pig_parse(a, 3),
+          "K6 side: other packets are not alerts");
+  }
+}
+
+/* the ring as pigrx.c plays it, into buf (PWM counts round 0); returns samples */
+static int ring(const char *s, int16_t *buf, int max) {
+  int n = 0;
+  for (; *s; s++) {
+    if (*s == '_' || *s == '|') {
+      int ms = *s == '_' ? 100 : 500;
+      for (int i = 0; i < ms * WK_BLK && n < max; i++) buf[n++] = 0;
+      continue;
+    }
+    wk_t w;
+    w.noise = 0;
+    wk_begin(&w, *s == 'L' ? WK_LONG : *s == 'C' ? WK_CHUT : WK_WHEEK);
+    while (!wk_done(&w) && n < max) buf[n++] = (int16_t)wk_sample(&w);
+  }
+  return n;
+}
+
+/* the strongest frequency in seg (Hz), by a plain DFT over 200..4000 Hz in 10 Hz steps */
+static double peak_hz(const int16_t *seg, int n) {
+  double best = 0, best_f = 0;
+  for (double f = 200; f <= 4000; f += 10) {
+    double re = 0, im = 0;
+    for (int i = 0; i < n; i++) {
+      double w = 0.5 - 0.5 * cos(2 * M_PI * i / (n - 1));
+      re += seg[i] * w * cos(2 * M_PI * f * i / WK_RATE);
+      im += seg[i] * w * sin(2 * M_PI * f * i / WK_RATE);
+    }
+    if (re * re + im * im > best) best = re * re + im * im, best_f = f;
+  }
+  return best_f;
+}
+
+static void put32(FILE *f, uint32_t v) { fputc(v & 255, f), fputc(v >> 8 & 255, f), fputc(v >> 16 & 255, f), fputc(v >> 24, f); }
+static void put16(FILE *f, uint32_t v) { fputc(v & 255, f), fputc(v >> 8 & 255, f); }
+
+static int16_t buf[WK_RATE * 8];
+
+static void test_wheek(const char *wav) {
+  int n = ring("W", buf, WK_RATE), peak = 0;
+  check(n == 18 * 16 * 16, "a wheek is 288 ms");
+  for (int i = 0; i < n; i++) peak = buf[i] > peak ? buf[i] : -buf[i] > peak ? -buf[i] : peak;
+  check(peak <= WK_PEAK && peak > WK_PEAK * 8 / 10, "loud, and inside the PWM's swing");
+  {
+    double f0 = peak_hz(buf + 16 * 16, 16 * 32), f1 = peak_hz(buf + 16 * 16 * 9, 16 * 32);
+    printf("     pitch %.0f Hz at 16 ms, %.0f Hz at 144 ms\n", f0, f1);
+    check(f0 > 1000 && f0 < 1700 && f1 > 2400 && f1 < 3100, "the pitch sweeps up like a wheek");
+  }
+  check(buf[n - 1] > -40 && buf[n - 1] < 40, "it fades out (no click at the end)");
+  n = ring("WW_L|WW_L|WW_L", buf, (int)(sizeof buf / sizeof buf[0]));
+  printf("     ALERT ring %.2f s\n", (double)n / WK_RATE);
+  check(n > WK_RATE * 4 && n < WK_RATE * 6, "the ALERT ring lasts 4 to 6 s");
+  if (wav) {
+    FILE *f = fopen(wav, "wb");
+    if (!f) {
+      check(0, "open the WAV");
+      return;
+    }
+    fwrite("RIFF", 1, 4, f), put32(f, 36 + 2 * (uint32_t)n), fwrite("WAVEfmt ", 1, 8, f);
+    put32(f, 16), put16(f, 1), put16(f, 1), put32(f, WK_RATE), put32(f, WK_RATE * 2), put16(f, 2), put16(f, 16);
+    fwrite("data", 1, 4, f), put32(f, 2 * (uint32_t)n);
+    for (int i = 0; i < n; i++) put16(f, (uint16_t)(int16_t)(buf[i] * 32)); /* +-900 counts: +-28800 */
+    fclose(f);
+    printf("     wrote %s\n", wav);
+  }
+}
+
+int main(int argc, char **argv) {
+  test_pigmsg();
+  test_wheek(argc > 1 ? argv[1] : 0);
+  printf("\n%s (%d failures)\n", fails ? "FAIL" : "PASS", fails);
+  return fails != 0;
+}

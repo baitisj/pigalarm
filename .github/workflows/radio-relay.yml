@@ -1,0 +1,47 @@
+# PigAlarm's radio relay (blowfang/: the UV-5R Mini's NUS-to-70 cm module and the K6's wheeking
+# receiver), tested without a radio against a pinned blowfang checkout: host tests on the PC, the
+# K6 module on blowfang's emulated Cortex-M0, and the Mini module built by blowfang's own
+# mini_mod.py with the pinned pi32v2-llvm (which also runs its check for the compiler's known
+# faults). blowfang/host/run_tests.sh is the same thing on a desk.
+name: radio relay
+
+on:
+  push:
+    paths: ["blowfang/**", ".github/workflows/radio-relay.yml"]
+  pull_request:
+    paths: ["blowfang/**", ".github/workflows/radio-relay.yml"]
+
+env:
+  BLOWFANG_COMMIT: 1c20fb2f4e5a2e5222b325dc350c0824ba5bf17a
+  PI32V2_LLVM_URL: https://github.com/jvitkauskas/pi32v2-llvm/releases/download/pi32v2-23.1.6-2/pi32v2-llvm-23.1.6-2-linux-x64.tar.xz
+  PI32V2_LLVM_SHA256: b9aa6878a3e9863d54f7dea96ec5dd2e4f438b02a1503f7b042fa601bb5e4c22
+
+jobs:
+  relay:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: blowfang (pinned commit)
+        run: |
+          git init -q "$RUNNER_TEMP/blowfang"
+          git -C "$RUNNER_TEMP/blowfang" fetch -q --depth 1 https://github.com/baitisj/blowfang "$BLOWFANG_COMMIT"
+          git -C "$RUNNER_TEMP/blowfang" checkout -q FETCH_HEAD
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install numpy pytest unicorn
+      - name: clang and lld (the K6 module's build and its emulated run)
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq clang lld llvm
+      - name: pi32v2-llvm (pinned release, checksum checked)
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/tc.tar.xz" "$PI32V2_LLVM_URL"
+          echo "$PI32V2_LLVM_SHA256  $RUNNER_TEMP/tc.tar.xz" | sha256sum -c -
+          mkdir -p "$HOME/tc" && tar -C "$HOME/tc" -xf "$RUNNER_TEMP/tc.tar.xz"
+      - name: the relay's tests
+        run: PI32V2_BIN="$HOME/tc/pi32v2-llvm-23.1.6-2-linux-x64/bin" blowfang/host/run_tests.sh "$RUNNER_TEMP/blowfang"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: radio-relay
+          path: |
+            build/wheek.wav
+            build/pignus.m5u

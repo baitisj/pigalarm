@@ -1,0 +1,30 @@
+#!/bin/sh
+# run_tests.sh BLOWFANG_DIR: every test of PigAlarm's radio relay that needs no radio.
+#   1. pigmsg.h and wheek.h on the PC (and the wheek preview, build/wheek.wav)
+#   2. Gemini's nusimg.c host test (the NUS GATT server)
+#   3. mini/pignus.c on the PC against a model of the image and the BK4829's transmitter
+#   4. k6/pigrx.c on an emulated Cortex-M0 (blowfang's harness; needs clang, lld, unicorn)
+#   5. with PI32V2_BIN set (pi32v2-llvm's bin): the Mini module built by blowfang's mini_mod.py
+# SPDX-License-Identifier: MIT
+set -eu
+here=$(cd "$(dirname "$0")/.." && pwd)
+bf=$(cd "${1:?usage: run_tests.sh BLOWFANG_DIR}" && pwd)
+out="$here/../build"
+mkdir -p "$out"
+cc=${CC:-gcc}
+mod="$bf/radios/uv5rmini/mod"
+
+$cc -std=c11 -Wall -Wextra -Werror -D_DEFAULT_SOURCE -I "$here" "$here/host/pig_host.c" -o "$out/pig_host" -lm
+"$out/pig_host" "$out/wheek.wav"
+$cc -std=c11 -Wall -Werror -D NUS_HOST -I "$mod" "$here/nus_host.c" -o "$out/nus_host"
+"$out/nus_host"
+$cc -std=c11 -Wall -Werror -D_DEFAULT_SOURCE -D NUS_HOST -D MM_NEED_LEVEL=5 -I "$here" -I "$mod" \
+  "$here/host/pignus_host.c" -o "$out/pignus_host"
+"$out/pignus_host"
+
+"$here/install.sh" "$bf"
+(cd "$bf" && python3 -m pytest -q tests/test_k6_pigrx.py tests/test_k6_minilink.py)
+if [ -n "${PI32V2_BIN:-}" ]; then
+  (cd "$bf/radios/uv5rmini" && python3 tools/mini_mod.py build --level 5 mod/pignus.c -o "$out/pignus.m5u")
+fi
+echo "run_tests.sh: all passed"
