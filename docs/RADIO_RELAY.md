@@ -22,7 +22,7 @@ checkout, against that repository's existing 70 cm link (`c/k6/mod/minilink.h`,
 | `blowfang/nusimg.c`, `bt_nus.h` (Gemini's) | Mini | NUS GATT server on image 8's own Bluetooth controller (module level 5). |
 | `blowfang/mini/pignus.c` | Mini | `nusimg.c` with `-D BT_APP`: each alert line goes out as one link over. 8.8 KB module. |
 | `blowfang/pigmsg.h` | Mini, K6 | The packet's data: `PIG ` and the line, upper case, at most 40 bytes. |
-| `blowfang/k6/pigrx.c` | K6 | Listens, and on an alert strobes the flashlight and plays the wheeks. 4.7 KB module, receive only. |
+| `blowfang/k6/pigrx.c` | K6 | Listens for 10 minutes (`PIG_SECONDS`), and on an alert strobes the flashlight and plays the wheeks. 4.7 KB module, receive only (the bench's armed build, `PIG_ARM`, keys once for its cue). |
 | `blowfang/wheek.h` | K6, PC | The guinea pig synthesizer. |
 | `blowfang/tools/pig_kiss.py` | bench | Sends a test alert through any KISS modem port (the Pluto's `tnc`). |
 
@@ -107,11 +107,23 @@ same thing (`.github/workflows/radio-relay.yml`) against a pinned blowfang commi
 5. With `PI32V2_BIN` set, the Mini module is built by blowfang's `mini_mod.py` with the pinned
    pi32v2-llvm, which also runs its check for the compiler's known faults.
 
-### On the bench (not done yet)
+### On the bench
 
-1. K6 alone: run `pigrx` on the K6, run the Pluto as the link's far end
-   at 1200 baud (`python3 tools/pluto_bench.py tnc --kiss-port 8130 --cmd-port 8330 --baud 1200`), then
-   `python3 tools/pig_kiss.py ALERT TEMP=1.20 THRESH=2.00`.
+1. K6 alone (passed 2026-12-14, bench report in the project folder,
+   `radio-relay/bench/2026-12-14-pigrx-1200-k6.md`):
+   - Decode, hands-free with the cable in: `mod.run` of `pigrx` on the K6 (the runner builds and
+     signs it from a blowfang branch with these files, named as `sources_commit`), then a
+     `pluto send` of an alert WAV made with blowfang's `pluto_minilink.over_track` at 1200 baud.
+     The K6 read 3 of 3 overs, down to r=-93. (The runner has no step that writes text to a
+     `pluto tnc` port, so `pig_kiss.py` is for a hamlet shell.)
+   - The flashlight and the wheek need the cable out (the cable mutes the speaker): the armed
+     build, `mod.run` with `PIG_ARM=1`. The K6 shows `PIGALARM / ARMED / PULL CABLE / THEN ANY
+     KEY`; on the key it sends AG7EW in Morse, and a `pluto cue` step (`--min-peak 45 --max-s 5`:
+     other signals use 440.850) sends the alert when it hears it. The K6 then listens
+     `PIG_SECONDS` (10 minutes) from the go. Leave `PIG_ARM_DTMF` off (its default): a DTMF go
+     can come before the cable is out. The cue is weak with the cable out (ADC peak about 67), so
+     `pluto cue` can miss it if the Pluto's stub antenna moves; the 10 minutes leave time to send
+     the alert by hand instead.
 2. Mini alone: run `pignus` on the Mini (image 8 or later) and `linkrx` or `minilink` on the
    other radio, and write `ALERT TEMP=1.20 THRESH=2.00` to the Mini's NUS from a phone (nRF
    Connect) or hamlet.
