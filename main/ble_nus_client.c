@@ -80,11 +80,22 @@ static bool adv_matches_target(const struct ble_hs_adv_fields *fields)
         }
     }
 
-    /* Match 2: device name prefix matches CONFIG_PIGALARM_BLE_TARGET_NAME */
+    /* Match 2: case-insensitive device name prefix matches CONFIG_PIGALARM_BLE_TARGET_NAME */
     const char *target = CONFIG_PIGALARM_BLE_TARGET_NAME;
     size_t target_len = strlen(target);
     if (target_len > 0 && fields->name != NULL && fields->name_len >= target_len) {
-        if (memcmp(fields->name, target, target_len) == 0) {
+        bool match = true;
+        for (size_t i = 0; i < target_len; i++) {
+            char a = (char)fields->name[i];
+            char b = target[i];
+            if (a >= 'A' && a <= 'Z') a = (char)(a - 'A' + 'a');
+            if (b >= 'A' && b <= 'Z') b = (char)(b - 'A' + 'a');
+            if (a != b) {
+                match = false;
+                break;
+            }
+        }
+        if (match) {
             return true;
         }
     }
@@ -218,14 +229,33 @@ esp_err_t ble_nus_client_send(const char *text)
         return ESP_ERR_INVALID_STATE;
     }
 
-    size_t len = strlen(text);
-    int rc;
-    if (s_nus_rx_props & BLE_GATT_CHR_PROP_WRITE_NO_RSP) {
-        rc = ble_gattc_write_no_rsp_flat(conn, handle, text, (uint16_t)len);
-    } else {
-        rc = ble_gattc_write_flat(conn, handle, text, (uint16_t)len, NULL, NULL);
+    /* Blowfang's ATT server uses MTU 23 (max 20-byte write payload per packet).
+     * Chunk longer newline-terminated commands into <= 20-byte writes. */
+    uint16_t mtu = ble_att_mtu(conn);
+    size_t max_chunk = (mtu > 3) ? (size_t)(mtu - 3) : 20;
+    if (max_chunk > 20) {
+        max_chunk = 20;
     }
-    return (rc == 0) ? ESP_OK : ESP_FAIL;
+
+    size_t total = strlen(text);
+    size_t off = 0;
+    while (off < total) {
+        size_t chunk = total - off;
+        if (chunk > max_chunk) {
+            chunk = max_chunk;
+        }
+        int rc;
+        if (s_nus_rx_props & BLE_GATT_CHR_PROP_WRITE_NO_RSP) {
+            rc = ble_gattc_write_no_rsp_flat(conn, handle, text + off, (uint16_t)chunk);
+        } else {
+            rc = ble_gattc_write_flat(conn, handle, text + off, (uint16_t)chunk, NULL, NULL);
+        }
+        if (rc != 0) {
+            return ESP_FAIL;
+        }
+        off += chunk;
+    }
+    return ESP_OK;
 }
 
 #else
