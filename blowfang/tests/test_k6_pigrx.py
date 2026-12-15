@@ -7,7 +7,9 @@ of TIM1, with the far end sending what the UV-5R Mini relay (pigalarm's mini/pig
   - the over's second copy (same sequence number) does not ring again; a new one does;
   - a link packet that is not an alert (a K6 BEACON, an echo) is said and not rung;
   - a key cuts a ring short; the module never keys the transmitter;
-  - -D PIG_HZ elsewhere (2 m, for the cross-band repeater later) tunes there.
+  - -D PIG_HZ elsewhere (2 m, for the cross-band repeater later) tunes there;
+  - the bench's armed build (-D PIG_ARM=1) waits for a key, sends its AG7EW cue, then listens,
+    and without a go it never keys and never listens.
 
 Run inside a blowfang checkout with pigrx.c, pigmsg.h and wheek.h copied to c/k6/mod/ (pigalarm's
 blowfang/install.sh does it). The link runs at 1200 baud (PIG_BAUD). SPDX-License-Identifier: MIT"""
@@ -267,3 +269,40 @@ def test_runs_on_an_image_without_screen_or_led():
     air = LinkAir([(2_000_000, pig(1, b"TEST TEMP=21.50"), False)])
     ret, said, board, tx, led, *_ = play(air, level=2, PIG_SECONDS=9)
     assert ret == 1 and not led and "pig ring TEST k=0" in said
+
+
+@need_clang
+def test_armed_build_fits_a_module():
+    code, entry = build("pigrx", PIG_ARM=1)
+    assert len(code) <= BLOCK and entry == 16, len(code)
+
+
+@need_clang
+def test_armed_key_go_cues_then_listens_and_rings():
+    a = b"ALERT TEMP=1.20 THRESH=2.00"
+    air = LinkAir([(9_000_000, pig(1, a), False)])
+    ret, said, board, tx, *_ = play(air, keys=[(1_000_000, 1_100_000)], PIG_ARM=1, PIG_SECONDS=12)
+    assert said[:3] == [
+        "ARM ready name=PIGALARM go=any dtmf=-1 cue=1 wait_s=1800",
+        "ARM go via=key s=1",
+        "ARM cue rc=0",
+    ], said
+    assert said[3] == "pig start hz=440850000 baud=1200", said
+    assert "pig ring ALERT k=0" in said and said[-1] == "pig end rx=01 rings=01 bad=00", said
+    assert ret == 1
+    keyed = [e for e in tx["log"] if e[0] == "tx_on"]
+    assert len(keyed) == 1, tx["log"]                                   # the cue, once
+    t_off = [e[2] for e in tx["log"] if e[0] == "tx_off"][0]
+    assert t_off < board.spans("spk")[0][0]                             # keyed down before the ring
+
+
+@need_clang
+def test_armed_without_a_go_never_keys_or_listens():
+    air = LinkAir([(2_000_000, pig(1, b"ALERT TEMP=1.20 THRESH=2.00"), False)])
+    ret, said, board, tx, *_ = play(air, PIG_ARM=1, PIG_ARM_WAIT_S=4)
+    assert ret == -7, said
+    assert said == [
+        "ARM ready name=PIGALARM go=any dtmf=-1 cue=1 wait_s=4",
+        "ARM no via=timeout",
+    ], said
+    assert "log" not in tx and not board.spans("spk")
