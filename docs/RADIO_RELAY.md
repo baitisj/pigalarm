@@ -5,7 +5,7 @@ greenhouse gets too cold, a Baofeng UV-K6 on the 70 cm data link strobes its fla
 wheeks like a guinea pig.
 
 ```
-ESP32-P4 PigAlarm ──BLE NUS──▶ UV-5R Mini ──440.850 MHz, 2400 Bd FSK, pa 0──▶ UV-K6
+ESP32-P4 PigAlarm ──BLE NUS──▶ UV-5R Mini ──440.850 MHz, 1200 Bd FSK, pa 0──▶ UV-K6
  (main/, unchanged)            blowfang/mini/pignus.c                         blowfang/k6/pigrx.c
  "ALERT TEMP=1.20 ..."         "PIG ALERT TEMP=1.20 ..." + AG7EW in Morse     flashlight + wheeks
 ```
@@ -30,9 +30,19 @@ checkout, against that repository's existing 70 cm link (`c/k6/mod/minilink.h`,
 
 - **Frequency:** 440.850 MHz (minilink.h `ML_HZ`), the frequency the K6 pager and the Mini's
   link already use.
-- **Modulation:** the chips' own FSK modems, PHY D: plain 2-FSK at 2400 baud. A packet is 64
-  bytes (magic, type, sequence, length, 40 data bytes, the call sign, CRC-16), PN9-whitened,
-  behind 64 bytes of preamble and the sync word `07 6B 3E 36`.
+- **Modulation:** the chips' own FSK modems, PHY D: plain 2-FSK at **1200 baud** (Jeff,
+  2026-12-15, for margin; PR 1 used minilink's 2400). A packet is 64 bytes (magic, type,
+  sequence, length, 40 data bytes, the call sign, CRC-16), PN9-whitened, behind 64 bytes of
+  preamble and the sync word `07 6B 3E 36`. The settings are ones blowfang measured on these
+  radios: the Mini sends and receives 1200 Bd with REG_72 `3065` (docs/uv5rmini-characteristics.md,
+  12-08), and the K6 reads it with the pager's D/1200 recipe, REG_58 `00E1` (docs/k6-fsk24.md).
+- **Deviation:** the Mini sends at REG_70 gain 0x40, about 3 kHz (95 % of samples under
+  2.96 kHz, 99 % of the power in 7.3 kHz), which fits a 12.5 kHz channel. PR 1 used the link's
+  0x60 gain, which reads 5.7 kHz. An over takes about 5.5 s: a 0.5 s lead, the packet twice at
+  0.9 s each, then the Morse ID.
+- **Against Gemini's spec:** the spec (docs/BLE_PROTOCOL.md) asks for audio tones in the voice
+  passband (AFSK) so the signal survives a cross-band repeater. Jeff chose direct chip FSK at
+  1200 Bd for stage 1. AFSK is still the likely answer for stage 2.
 - **Power:** the Mini keys at power step 0 (`PIG_PA`), with the amplifier and transmit
   switches off, so only the BK4829's own leak goes out. That covers a bench or a room. Raise it
   with `-D PIG_PA=n` once the K6 or the repeater is further away (the image clamps it to the
@@ -70,7 +80,7 @@ it, `blowfang/host/run_tests.sh` writes `build/wheek.wav`, sample for sample wha
 long as it runs (`-D PIG_HZ=145550000u`), and the radio goes back to 440.850 when it returns.
 The Mini stays on 440.850 as the repeater's input.
 
-Before relying on it, measure one thing: 2400 baud chip FSK has to survive the repeater's FM
+Before relying on it, measure one thing: 1200 baud chip FSK has to survive the repeater's FM
 audio path (its de-emphasis and pre-emphasis, the 300 Hz high-pass behind CTCSS, and the hang
 time). If it doesn't, the fallback is AFSK in the voice passband (1200/2200 Hz). The K6's IF
 softmodem (blowfang docs/k6-if-modem.md) already decodes that, so the change would stay in the
@@ -100,7 +110,7 @@ same thing (`.github/workflows/radio-relay.yml`) against a pinned blowfang commi
 ### On the bench (not done yet)
 
 1. K6 alone: run `pigrx` on the K6, run the Pluto as the link's far end
-   (`python3 tools/pluto_bench.py tnc --kiss-port 8130 --cmd-port 8330`), then
+   at 1200 baud (`python3 tools/pluto_bench.py tnc --kiss-port 8130 --cmd-port 8330 --baud 1200`), then
    `python3 tools/pig_kiss.py ALERT TEMP=1.20 THRESH=2.00`.
 2. Mini alone: run `pignus` on the Mini (image 8 or later) and `linkrx` or `minilink` on the
    other radio, and write `ALERT TEMP=1.20 THRESH=2.00` to the Mini's NUS from a phone (nRF

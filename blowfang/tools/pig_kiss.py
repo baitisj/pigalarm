@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Send a PigAlarm alert onto the 70 cm link from the bench, without the ESP32-P4 or the Mini's
 NUS module: write it as a KISS data frame to a modem's TCP port, and the modem sends it as a
-link packet (c/k6/mod/minilink.h) that a K6 running pigrx.c rings for.
+link packet (c/k6/mod/minilink.h) that a K6 running pigrx.c rings for. The relay's link runs at
+1200 baud (pigrx.c PIG_BAUD, the Mini's LINK_BAUD), so the modem must too: --baud 1200.
 
-    # the Pluto as the link's far end (tools/pluto_minilink.py), in one shell:
-    python3 tools/pluto_bench.py tnc --kiss-port 8130 --cmd-port 8330 --minutes 10
+    # the Pluto as the link's far end (tools/pluto_minilink.py) at the relay's 1200 baud,
+    # in one shell:
+    python3 tools/pluto_bench.py tnc --kiss-port 8130 --cmd-port 8330 --baud 1200 --minutes 10
     # and in another:
     python3 tools/pig_kiss.py ALERT TEMP=1.20 THRESH=2.00
     python3 tools/pig_kiss.py --port 8130 TEST TEMP=21.50

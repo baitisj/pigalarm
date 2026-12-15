@@ -4,7 +4,8 @@
    The chain (docs/RADIO_RELAY.md in pigalarm): the ESP32-P4 PigAlarm writes an alert line over
    BLE NUS to the UV-5R Mini (mini/pignus.c), the Mini sends it as a data packet on 440.850 MHz at
    its lowest power (blowfang's c/k6/mod/minilink.h packet: 64 bytes through the chips' own FSK
-   modems, PHY D, plain FSK at 2400 baud, each over ending in AG7EW in Morse), and this module
+   modems, PHY D, plain FSK, here at 1200 baud: PIG_BAUD, Jeff 2026-12-15), each over ending in
+   AG7EW in Morse), and this module
    hears it. The packet's data is pigmsg.h's: "PIG ALERT TEMP=1.20 THRESH=2.00" and so on.
 
    Receive only (level 2): this module never keys the transmitter, so it needs no ID of its own.
@@ -28,7 +29,7 @@
    board/leds.rs: push-pull output, set up at boot). All of it is put back as found.
 
    Lines (the cable's "K6 MOD say"; numbers in hex, two digits, as minilink.c):
-     pig start hz=440850000
+     pig start hz=440850000 baud=1200
      pig rx ALERT q=01 r=-52 w=1           a PigAlarm packet: its kind, sequence, level, ml_open's way
      pig t ALERT TEMP=1.20 THRESH=2.00     its text, after "PIG "
      pig ring ALERT k=0                    k=1: a key cut it short
@@ -54,6 +55,22 @@ K6_MODULE_NAME("PIGALARM");
 #ifndef PIG_WIDE
 #define PIG_WIDE 1              /* tune's bandwidth when PIG_HZ is not the pager's own frequency */
 #endif
+#ifndef PIG_BAUD
+#define PIG_BAUD 1200           /* the link's rate (Jeff, 2026-12-15: 1200, for margin); 2400 is minilink's */
+#endif
+#if PIG_BAUD == 1200
+#define PIG_REG58 0x00E1        /* REG_58: direct FSK, the 1.2K receive bandwidth (the pager's D/1200 recipe) */
+#define PIG_REG72 0x3065        /* REG_72: 1200 baud (x 10.32444), as the Mini's link.h gear */
+#elif PIG_BAUD == 2400
+#define PIG_REG58 ML_REG58
+#define PIG_REG72 ML_REG72
+#else
+#error "PIG_BAUD: 1200 or 2400"
+#endif
+/* a FIFO word (16 bits) takes WORD_MS; the by-time read counts words since the sync as
+   ms * WORDS_Q10 >> 10 (no divide); a packet is 32 words */
+#define WORD_MS (16000 / PIG_BAUD)
+#define WORDS_Q10 ((PIG_BAUD * 1024 + 8000) / 16000)
 #ifndef PIG_SECONDS
 #define PIG_SECONDS 0           /* how long it listens (0: until a held key) */
 #endif
@@ -132,8 +149,8 @@ typedef struct {
 static const uint16_t PHY_D[] = {
     R_IRQ_EN,   0,
     R_FSK_CTRL, CTRL_BASE,
-    R_FSK_CFG,  ML_REG58,
-    0x72,       ML_REG72,
+    R_FSK_CFG,  PIG_REG58,
+    0x72,       PIG_REG72,
     0x5A,       0x076B,
     0x5B,       0x3E36,
     0x5C,       0x5625,
@@ -240,10 +257,10 @@ static int rf_poll(pig_t *c) {
     return 0;
   }
   if ((f & IRQ_RX_FULL) && (!c->rxn || now - c->t_rd >= 10)) rf_take(c, 3);
-  else if (now - c->t_rd > 27 && (((now - c->t_sync) * 154) >> 10) > (uint32_t)c->rxn + 1)
+  else if (now - c->t_rd > 4 * WORD_MS && (((now - c->t_sync) * WORDS_Q10) >> 10) > (uint32_t)c->rxn + 1)
     rf_take(c, 1);
   if (f & IRQ_RX_DONE) rf_take(c, 8);
-  if (c->rxn < 32 && !(f & IRQ_RX_DONE) && now - c->t_sync < 500) return 0;
+  if (c->rxn < 32 && !(f & IRQ_RX_DONE) && now - c->t_sync < 75 * WORD_MS) return 0;
   if (c->rxn >= 32) {
     ok = ml_open(c->rx, c->in);
     if (!ok) c->n_bad++;
@@ -452,6 +469,7 @@ __attribute__((noinline)) static int run(const k6_api_t *api, pig_t *c) {
   for (i = 0; i < sizeof *c; i++) z[i] = 0;
   c->api = api;
   p = dec(put(c->ln, "pig start hz="), PIG_HZ);
+  p = dec(put(p, " baud="), PIG_BAUD);
   say(c, p);
   if (PIG_HZ != api->rx_hz()) api->tune(PIG_HZ, PIG_WIDE);
   c->r2b = api->fd_read(0x2B);

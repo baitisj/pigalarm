@@ -39,10 +39,11 @@ The P4 doesn't subscribe to these yet. They're there for bench work (nRF Connect
 
 ## On the Air
 
-See [RADIO_RELAY.md](RADIO_RELAY.md): 440.850 MHz, the chips' own 2400 baud FSK (blowfang's
-70 cm link packet), the Mini at power step 0, and every over ending in AG7EW in Morse. That
-departs from the spec below, which asks for audio tones in the voice passband. The link is
-moving to 1200 baud to follow it (2026-12-15).
+See [RADIO_RELAY.md](RADIO_RELAY.md): 440.850 MHz, the chips' own FSK at 1200 baud
+(blowfang's 70 cm link packet), about 3 kHz deviation, the Mini at power step 0, and every over
+ending in AG7EW in Morse. The lead-in and the CW ID follow the spec below. The modulation is
+direct FSK rather than the spec's voice-band audio tones (Jeff's choice for stage 1,
+2026-12-15). Tones remain the plan for the 2 m cross-band repeater.
 
 ## Cross-Band 2 m Slow-FSK Notes (Gemini's spec)
 
