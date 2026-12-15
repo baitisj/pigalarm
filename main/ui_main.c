@@ -95,7 +95,7 @@ static void on_saver_tap(lv_event_t *e)
 
 static void saver_label(uint16_t seconds)
 {
-    char buf[24];
+    char buf[40];
     if (seconds == 0) {
         snprintf(buf, sizeof(buf), "SCREEN\nALWAYS ON");
     } else if (seconds % 60 == 0) {
