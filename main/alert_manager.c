@@ -165,6 +165,9 @@ static void alert_dispatch_task(void *arg)
             ntfy_tags = "radio,bell";
             ntfy_priority = 4; /* high */
             break;
+
+        case DISPATCH_HEARTBEAT:
+            break;          /* sent above */
         }
 
         ESP_LOGI(TAG, "Dispatching -> BLE: %s", ble_cmd);
