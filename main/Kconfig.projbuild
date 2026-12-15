@@ -45,15 +45,16 @@ menu "PigAlarm Configuration"
 
         config PIGALARM_BME280_SDA_GPIO
             int "BME280 SDA GPIO"
-            default 20
+            default 22
             help
-                GPIO pin on the 40-pin header for BME280 SDA.
+                GPIO pin on the 40-pin header for BME280 SDA. Default GPIO22 = header pin 17
+                (GPIO20 isn't broken out on the Waveshare ESP32-P4-WIFI6-Touch-LCD-5).
 
         config PIGALARM_BME280_SCL_GPIO
             int "BME280 SCL GPIO"
             default 21
             help
-                GPIO pin on the 40-pin header for BME280 SCL.
+                GPIO pin on the 40-pin header for BME280 SCL. Default GPIO21 = header pin 15.
 
         config PIGALARM_BME280_I2C_ADDR
             hex "BME280 I2C 7-bit Address (0x76 or 0x77)"

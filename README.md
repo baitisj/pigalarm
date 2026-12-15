@@ -24,13 +24,15 @@ Internally, all measurements, thresholds, trend buffers, NVS storage, and BLE co
 
 Connect the BME280 to **I2C Port 1** on the 40-pin expansion header (kept separate from the onboard GT911 touch & ES8311 audio I2C bus on `GPIO7`/`GPIO8` so a sensor cable fault cannot freeze the touchscreen):
 
-| BME280 Pin | Waveshare ESP32-P4-WIFI6-Touch-LCD-5 (default Kconfig) |
-| --- | --- |
-| `VCC` | `3.3V` |
-| `GND` | `GND` |
-| `SDA` | `GPIO20` (`CONFIG_PIGALARM_BME280_SDA_GPIO`) |
-| `SCL` | `GPIO21` (`CONFIG_PIGALARM_BME280_SCL_GPIO`) |
-| `SDO` | `GND` (`0x76`) or `3.3V` (`0x77`) |
+| BME280 Pin | 40-pin header pin | Signal (default Kconfig) |
+| --- | --- | --- |
+| `VCC` | 18 | `3V3` |
+| `GND` | 19 | `GND` |
+| `SCL` | 15 | `GPIO21` (`CONFIG_PIGALARM_BME280_SCL_GPIO`) |
+| `SDA` | 17 | `GPIO22` (`CONFIG_PIGALARM_BME280_SDA_GPIO`) |
+| `SDO` | to `GND` or `3V3` | `0x76` (GND) or `0x77` (3V3) |
+
+Pin numbers are from the header pinout in [Waveshare's wiki](https://docs.waveshare.com/ESP32-P4-WIFI6-Touch-LCD-5). GPIO20 isn't broken out on this board, so it can't be used.
 
 ## Build & Flash (ESP-IDF v5.4+)
 
@@ -46,7 +48,7 @@ Connect the BME280 to **I2C Port 1** on the 40-pin expansion header (kept separa
    Navigate to **PigAlarm Configuration** and set:
    - **Wi-Fi SSID / Password**
    - **ntfy Server Base URL / Topic / optional Bearer Token**
-   - **BME280 I2C GPIOs & Address** (if different from `GPIO20`/`GPIO21`/`0x76`)
+   - **BME280 I2C GPIOs & Address** (if different from SDA `GPIO22`, SCL `GPIO21`, `0x76`)
 3. Build, flash, and monitor:
    ```bash
    idf.py -B "build/$profile" \
