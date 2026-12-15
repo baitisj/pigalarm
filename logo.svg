@@ -1,0 +1,153 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <!-- Clip path so the guinea pig sits cleanly inside the clock face -->
+    <clipPath id="clock-face-clip">
+      <circle cx="256" cy="274" r="123"/>
+    </clipPath>
+  </defs>
+
+  <!-- Clock Feet -->
+  <g stroke="#1B263B" stroke-width="7" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M 178 400 L 154 440 C 149 448, 161 455, 168 446 L 194 409 Z" fill="#E8B058"/>
+    <path d="M 334 400 L 358 440 C 363 448, 351 455, 344 446 L 318 409 Z" fill="#E8B058"/>
+  </g>
+
+  <!-- Top Hammer / Button -->
+  <g stroke="#1B263B" stroke-width="7" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="249" y="102" width="14" height="32" fill="#E8B058"/>
+    <rect x="234" y="88" width="44" height="16" rx="8" fill="#F6D28B"/>
+  </g>
+
+  <!-- Twin Alarm Bells -->
+  <!-- Left Bell -->
+  <g transform="translate(174, 134) rotate(-34)" stroke="#1B263B" stroke-width="7" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="-7" y="4" width="14" height="24" fill="#C98B36"/>
+    <!-- Knob -->
+    <circle cx="0" cy="-42" r="9" fill="#F6D28B"/>
+    <!-- Bell Dome -->
+    <path d="M -52 6 C -52 -28, -28 -38, 0 -38 C 28 -38, 52 -28, 52 6 Z" fill="#E8B058"/>
+    <!-- Highlight -->
+    <path d="M -38 -6 C -34 -22, -20 -29, -6 -30" fill="none" stroke="#F6D28B" stroke-width="6"/>
+  </g>
+
+  <!-- Right Bell -->
+  <g transform="translate(338, 134) rotate(34)" stroke="#1B263B" stroke-width="7" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="-7" y="4" width="14" height="24" fill="#C98B36"/>
+    <!-- Knob -->
+    <circle cx="0" cy="-42" r="9" fill="#F6D28B"/>
+    <!-- Bell Dome -->
+    <path d="M -52 6 C -52 -28, -28 -38, 0 -38 C 28 -38, 52 -28, 52 6 Z" fill="#E8B058"/>
+    <!-- Highlight -->
+    <path d="M -38 -6 C -34 -22, -20 -29, -6 -30" fill="none" stroke="#F6D28B" stroke-width="6"/>
+  </g>
+
+  <!-- Ringing Motion Lines -->
+  <g fill="none" stroke="#1B263B" stroke-width="5.5" stroke-linecap="round">
+    <!-- Left -->
+    <path d="M 116 112 Q 104 128 108 148"/>
+    <path d="M 102 104 Q 87 126 93 152"/>
+    <!-- Right -->
+    <path d="M 396 112 Q 408 128 404 148"/>
+    <path d="M 410 104 Q 425 126 419 152"/>
+  </g>
+
+  <!-- Clock Outer Rim -->
+  <circle cx="256" cy="274" r="144" fill="#E8B058" stroke="#1B263B" stroke-width="7"/>
+  <!-- Subtle Rim Highlight -->
+  <path d="M 150 184 A 136 136 0 0 1 362 184" fill="none" stroke="#F6D28B" stroke-width="5" stroke-linecap="round"/>
+
+  <!-- Clock Inner Face -->
+  <circle cx="256" cy="274" r="124" fill="#FFFDF9" stroke="#1B263B" stroke-width="6.5"/>
+
+  <!-- Clock Tick Marks -->
+  <g stroke="#1B263B" stroke-linecap="round">
+    <!-- Major ticks (12, 3, 6, 9) -->
+    <line x1="256" y1="158" x2="256" y2="173" stroke-width="5.5"/>
+    <line x1="372" y1="274" x2="357" y2="274" stroke-width="5.5"/>
+    <line x1="256" y1="390" x2="256" y2="375" stroke-width="5.5"/>
+    <line x1="140" y1="274" x2="155" y2="274" stroke-width="5.5"/>
+    <!-- Minor ticks -->
+    <line x1="314" y1="173.5" x2="308" y2="184" stroke-width="4"/>
+    <line x1="356.5" y1="216" x2="346" y2="222" stroke-width="4"/>
+    <line x1="356.5" y1="332" x2="346" y2="326" stroke-width="4"/>
+    <line x1="314" y1="374.5" x2="308" y2="364" stroke-width="4"/>
+    <line x1="198" y1="374.5" x2="204" y2="364" stroke-width="4"/>
+    <line x1="155.5" y1="332" x2="166" y2="326" stroke-width="4"/>
+    <line x1="155.5" y1="216" x2="166" y2="222" stroke-width="4"/>
+    <line x1="198" y1="173.5" x2="204" y2="184" stroke-width="4"/>
+  </g>
+
+  <!-- Guinea Pig Mascot (clipped to inner clock face) -->
+  <g clip-path="url(#clock-face-clip)">
+    <!-- Ears -->
+    <g stroke="#1B263B" stroke-width="6" stroke-linejoin="round">
+      <!-- Left Ear -->
+      <path d="M 192 204 C 176 184, 162 192, 166 218 C 168 228, 178 232, 188 228 Z" fill="#D9853B"/>
+      <path d="M 186 207 C 176 196, 170 202, 173 216 C 175 222, 181 224, 186 221 Z" fill="#F2A29E" stroke-width="4"/>
+      <!-- Right Ear -->
+      <path d="M 320 204 C 336 184, 350 192, 346 218 C 344 228, 334 232, 324 228 Z" fill="#D9853B"/>
+      <path d="M 326 207 C 336 196, 342 202, 339 216 C 337 222, 331 224, 326 221 Z" fill="#F2A29E" stroke-width="4"/>
+    </g>
+
+    <!-- Guinea Pig Body Base (Caramel Orange) -->
+    <path d="M 176 384 C 154 360, 152 318, 168 286 C 172 276, 172 252, 182 228 C 194 200, 224 188, 250 188 L 259 179 L 265 188 C 292 190, 318 202, 330 228 C 340 252, 340 276, 344 286 C 360 318, 358 360, 336 384 C 314 402, 198 402, 176 384 Z"
+          fill="#D9853B" stroke="#1B263B" stroke-width="6.5" stroke-linejoin="round"/>
+
+    <!-- Cream Fur Blaze & Muzzle/Chest -->
+    <path d="M 244 189 C 242 212, 236 236, 226 250 C 204 256, 174 268, 174 294 C 174 322, 200 342, 224 352 C 232 368, 240 388, 256 392 C 272 388, 280 368, 288 352 C 312 342, 338 322, 338 294 C 338 268, 308 256, 286 250 C 276 236, 270 212, 268 189 Z"
+          fill="#FCECD4"/>
+
+    <!-- Re-draw Body Outline cleanly over fur seams -->
+    <path d="M 176 384 C 154 360, 152 318, 168 286 C 172 276, 172 252, 182 228 C 194 200, 224 188, 250 188 L 259 179 L 265 188 C 292 190, 318 202, 330 228 C 340 252, 340 276, 344 286 C 360 318, 358 360, 336 384 C 314 402, 198 402, 176 384 Z"
+          fill="none" stroke="#1B263B" stroke-width="6.5" stroke-linejoin="round"/>
+
+    <!-- Rosy Cheeks -->
+    <ellipse cx="198" cy="264" rx="15" ry="7" fill="#F49C96" opacity="0.85"/>
+    <ellipse cx="314" cy="264" rx="15" ry="7" fill="#F49C96" opacity="0.85"/>
+
+    <!-- Eyes -->
+    <g>
+      <!-- Left Eye -->
+      <ellipse cx="215" cy="240" rx="11" ry="13.5" fill="#1B263B"/>
+      <circle cx="211" cy="234" r="4.2" fill="#FFFFFF"/>
+      <circle cx="219" cy="246" r="2" fill="#FFFFFF"/>
+      <!-- Right Eye -->
+      <ellipse cx="297" cy="240" rx="11" ry="13.5" fill="#1B263B"/>
+      <circle cx="293" cy="234" r="4.2" fill="#FFFFFF"/>
+      <circle cx="301" cy="246" r="2" fill="#FFFFFF"/>
+    </g>
+
+    <!-- Cute Nose -->
+    <path d="M 247 268 C 247 263, 265 263, 265 268 C 265 273, 258 279, 256 279 C 254 279, 247 273, 247 268 Z"
+          fill="#F2A29E" stroke="#1B263B" stroke-width="3.5" stroke-linejoin="round"/>
+
+    <!-- Smile -->
+    <path d="M 256 279 L 256 286 M 240 288 C 244 295, 254 293, 256 286 C 258 293, 268 295, 272 288"
+          fill="none" stroke="#1B263B" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+    <!-- Little Chin -->
+    <path d="M 251 299 Q 256 303 261 299" fill="none" stroke="#1B263B" stroke-width="3.5" stroke-linecap="round"/>
+
+    <!-- Whiskers -->
+    <g fill="none" stroke="#1B263B" stroke-width="3.5" stroke-linecap="round">
+      <!-- Left -->
+      <path d="M 224 276 Q 202 272 184 276"/>
+      <path d="M 224 284 Q 202 285 182 292"/>
+      <path d="M 226 292 Q 208 297 192 306"/>
+      <!-- Right -->
+      <path d="M 288 276 Q 310 272 328 276"/>
+      <path d="M 288 284 Q 310 285 330 292"/>
+      <path d="M 286 292 Q 304 297 320 306"/>
+    </g>
+
+    <!-- Little Paws -->
+    <g fill="#F2A29E" stroke="#1B263B" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round">
+      <!-- Left Paw -->
+      <path d="M 196 368 C 194 358, 204 354, 210 360 C 214 354, 224 356, 224 366 C 228 362, 234 366, 230 376 C 222 384, 200 382, 196 368 Z"/>
+      <!-- Right Paw -->
+      <path d="M 316 368 C 318 358, 308 354, 302 360 C 298 354, 288 356, 288 366 C 284 362, 278 366, 282 376 C 290 384, 312 382, 316 368 Z"/>
+    </g>
+  </g>
+
+  <!-- Crisp Inner Clock Rim Stroke over Mascot -->
+  <circle cx="256" cy="274" r="124" fill="none" stroke="#1B263B" stroke-width="6.5"/>
+</svg>
