@@ -26,6 +26,7 @@ import re
 import sys
 
 import numpy as np
+import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_k6_i2s import START, need_clang, run  # noqa: E402
@@ -487,6 +488,18 @@ def test_bench_build_stops_by_itself():
 def test_fits_with_room_for_its_state():
     code, _ = build("pigrx")
     assert BLOCK - len(code) > 1200, len(code)
+
+
+@need_clang
+@pytest.mark.parametrize("defs", [
+    {"PIG_AFSK": 1},
+    {"PIG_AFSK": 1, "PIG_ARM": 1},
+])
+def test_afsk_builds_fit_a_module(defs):
+    """-D PIG_AFSK=1 (the cross-band repeater's AFSK, afskrx.h; its receiver has its own host test,
+    pigalarm blowfang/host/afskrx_check.py), alone and armed: inside the module block"""
+    code, entry = build("pigrx", **defs)
+    assert len(code) <= BLOCK and entry == 16, len(code)
 
 
 @need_clang

@@ -64,6 +64,27 @@
 #include "nusimg.c"
 #include "link.h"
 #include "pigmsg.h"
+/* -D PIG_AFSK=1: the overs as Bell 202 AFSK under a 100 Hz CTCSS tone (afsk_tx.h), for Jeff's
+ * cross-band repeater to 145.750 MHz, whose audio path drops the chip FSK (pigalarm
+ * docs/RADIO_RELAY.md, "Stage 2"); a K6 hears them with an APRS receiver, not pigrx's link.
+ * -D PIG_AFSK_SWEEP=1 (bench): each over takes the next of the tone gains below, and says which
+ * in its source SSID (AG7EW-1 to -4), so a K6's frame lines count what each one reads. */
+#ifndef PIG_AFSK
+#define PIG_AFSK 0
+#endif
+#ifndef PIG_AFSK_SWEEP
+#define PIG_AFSK_SWEEP 0
+#endif
+#if PIG_AFSK
+#include "afsk_tx.h"
+#define PIG_TX_T afsk_tx_t
+#define pig_tx_step afsk_tx_step
+#define pig_tx_end afsk_tx_end
+#else
+#define PIG_TX_T link_tx_t
+#define pig_tx_step link_tx_step
+#define pig_tx_end link_tx_end
+#endif
 
 #if MM_NEED_LEVEL < 5
 #error "pignus.c needs image 8's Bluetooth (level 5) and its transmitter: build it --level 5"
@@ -73,7 +94,7 @@
 #define PIG_PA 0u                       /* the image's power step for an over: 0, the amplifier off */
 #endif
 
-/* Bench only: -D PIG_SELF=n has the module give itself the first n of the lines below, as if the
+/* Bench only: -D PIG_SELF=n has the module give itself n of the lines below (round again past four), as if the
  * P4 had written them, the first PIG_SELF_FIRST_MS after it starts and then one every
  * PIG_SELF_EVERY_MS behind the over before. It tests the transmitter end to end (a Pluto reading
  * the link at 1200 baud) with no Bluetooth central. 0, the default, builds none of it. */
@@ -96,7 +117,7 @@
 #endif
 
 static link_t pig_l;
-static link_tx_t pig_x;
+static PIG_TX_T pig_x;
 static int pig_busy, pig_kind_last;
 static uint8_t pig_seq, pig_q;
 static uint32_t pig_n_tx, pig_n_err, pig_n_rx, pig_n_skip, pig_show_t;
@@ -107,11 +128,21 @@ static int pig_lost, pig_own;
 static char pig_temp[8], pig_unit[2];
 static char pig_held[BT_NUS_LINE_MAX];  /* a P4 line held back behind the Mini's own over */
 #if PIG_SELF
+#ifndef PIG_SELF_LONG
+#define PIG_SELF_LONG 0                 /* 1: lines as long as the P4's longest (35 characters) */
+#endif
 static const char *const pig_self[] = {
+#if PIG_SELF_LONG
+    "TEST TEMP=-12.34 THRESH=-10.00 U=F",
+    "ALERT TEMP=-12.34 THRESH=-10.00 U=F",
+    "CLEAR TEMP=-12.34 THRESH=-10.00 U=F",
+    "FAULT BME280_LOST TEMP=NA U=F",
+#else
     "TEST TEMP=21.50",
     "ALERT TEMP=1.20 THRESH=2.00",
     "CLEAR TEMP=3.40",
     "FAULT BME280_LOST",
+#endif
 };
 static uint32_t pig_self_n, pig_self_due;
 #endif
@@ -185,9 +216,9 @@ static int pig_next_line(char *line, int max, uint32_t now) {
   n = bt_nus_pop_line(line, max);
   if (n > 0) pig_p4_heard(line, now);
 #if PIG_SELF
-  if (n <= 0 && pig_self_n < (uint32_t)PIG_SELF && pig_self_n < sizeof pig_self / sizeof pig_self[0] &&
-      (int32_t)(now - pig_self_due) >= 0) {
-    char *p = mm_put(line, pig_self[pig_self_n++]);
+  if (n <= 0 && pig_self_n < (uint32_t)PIG_SELF && (int32_t)(now - pig_self_due) >= 0) {
+    /* past the four lines, round again (a bench sweep's many overs) */
+    char *p = mm_put(line, pig_self[pig_self_n++ % (sizeof pig_self / sizeof pig_self[0])]);
     *p = 0;
     n = (int)(p - line);
     say_fast("pig self");
@@ -226,6 +257,9 @@ int bt_app_start(const mm_api_t *api) {
   pig_heard_t = api->ms();                /* the watchdog runs from the start */
   char *p = mm_int(mm_put(t, "pig start " NUS_NAME " pa="), (int32_t)PIG_PA);
   p = mm_int(mm_put(p, " baud="), (int32_t)LINK_BAUD);
+#if PIG_AFSK
+  p = mm_int(mm_put(p, " afsk="), (int32_t)(1 + PIG_AFSK_SWEEP));
+#endif
 #if PIG_SELF
   mm_int(mm_put(p, " self="), (int32_t)PIG_SELF);
   pig_self_due = api->ms() + PIG_SELF_FIRST_MS;
@@ -251,6 +285,21 @@ static void pig_over_done(void) {
   p = pig_hex2(mm_put(t, "pig tx q="), pig_q);
   mm_int(mm_put(p, " r="), r);
   say_fast(t);
+#if PIG_AFSK
+  {
+    /* the bit clock as timed: delay_us after a change of tone and without (thirds of a us), the ticks' step,
+       a packet's bits and ms (0.8333 ms a bit) */
+    char u[64], *q = mm_int(mm_put(u, "pig afsk w3="), pig_x.wait_chg);   /* (thirds of a us) */
+    q = mm_int(mm_put(q, "/"), pig_x.wait_same);
+    q = mm_int(mm_put(q, " tk="), pig_x.tick_step);
+    q = mm_int(mm_put(q, " bits="), pig_x.nbits);
+    q = mm_int(mm_put(q, " ms="), pig_x.pkt_ms);
+    q = mm_int(mm_put(q, " trim="), pig_x.trim);
+    q = mm_int(mm_put(q, " raw="), pig_x.raw);
+    *q = 0;
+    say_fast(u);
+  }
+#endif
 }
 
 /* a packet heard on the link: to the P4 as text */
@@ -276,7 +325,7 @@ int bt_app_poll(uint32_t now) {
   int n;
 
   if (pig_busy) {
-    if (!link_tx_step(api, &pig_l, &pig_x)) {
+    if (!pig_tx_step(api, &pig_l, &pig_x)) {
       pig_busy = 0;
       pig_over_done();
       pig_screen(now, 1);
@@ -315,7 +364,37 @@ int bt_app_poll(uint32_t now) {
   if (n) {
     pig_kind_last = pig_parse(d, n);
     pig_q = ++pig_seq;
+#if PIG_AFSK
+#if PIG_AFSK_SWEEP
+    {
+      /* tone 1 gains (mark 1200 Hz, space 2200 Hz). 1: flat, then the space 4, 6 and 8 dB up;
+         the Pluto read every one of them at 3.3-4.0 kHz deviation, the twist under 2 dB: the
+         transmitter's limiter (pigafsk-7). 2: a ladder under it, the space some 4 dB up */
+      static const uint8_t g[2][4][2] = {
+          {
+              {0x40, 0x40},
+              {0x30, 0x4C},
+              {0x28, 0x50},
+              {0x20, 0x50},
+          },
+          {
+              {0x06, 0x0A},
+              {0x0A, 0x10},
+              {0x10, 0x18},
+              {0x18, 0x24},
+          },
+      };
+      int k = (int)(pig_seq % 4u), w = PIG_AFSK_SWEEP > 1;
+      afsk_gain_mark = g[w][k][0];
+      afsk_gain_space = g[w][k][1];
+      afsk_ssid = k + 1;
+    }
+#endif
+    afsk_dest_ssid = (int)(pig_q & 15u);
+    afsk_tx_begin(api, &pig_x, d, n, PIG_PA);
+#else
     link_tx_begin(api, &pig_x, ML_DATA, pig_q, d, n, PIG_PA);
+#endif
     pig_busy = 1;
     p = pig_hex2(mm_put(t, "TX q="), pig_q);
     *p++ = ' ';
@@ -332,7 +411,7 @@ int bt_app_poll(uint32_t now) {
 void bt_app_end(void) {
   char t[64], *p;
   if (pig_busy) {
-    link_tx_end(A, &pig_l, &pig_x, -4);
+    pig_tx_end(A, &pig_l, &pig_x, -4);
     pig_busy = 0;
   }
   link_off(A, &pig_l);
