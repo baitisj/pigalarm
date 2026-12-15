@@ -31,7 +31,11 @@ jobs:
           python-version: "3.12"
       - run: pip install numpy pytest unicorn
       - name: clang and lld (the K6 module's build and its emulated run)
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq clang lld llvm
+        run: |
+          # (a third-party list on the runner, packages.microsoft.com, answered 403 on 2026-12-15 and
+          # failed the whole update; Ubuntu's own lists still refresh, and they are all this needs)
+          sudo apt-get update -qq || true
+          sudo apt-get install -y -qq clang lld llvm
       - name: pi32v2-llvm (pinned release, checksum checked)
         run: |
           curl -fsSL -o "$RUNNER_TEMP/tc.tar.xz" "$PI32V2_LLVM_URL"

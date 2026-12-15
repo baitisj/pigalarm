@@ -2,7 +2,7 @@
  * Nordic UART Service (nusimg.c, on image 8's own controller: module level 5, api->bt) and
  * writes its alert lines (docs/BLE_PROTOCOL.md); the Mini sends each one on 440.850 MHz as a data
  * packet of blowfang's 70 cm link (mod/link.h, c/k6/mod/minilink.h: 64 bytes through the
- * BK4829's own FSK modem, PHY D, plain FSK at 2400 baud), where a K6 running pigrx.c hears it,
+ * BK4829's own FSK modem, PHY D, plain FSK, here at 1200 baud), where a K6 running pigrx.c hears it,
  * strobes its flashlight and wheeks.
  *
  * Very low power: an over goes out at PIG_PA, the image's power step, 0 by default: the
@@ -35,6 +35,17 @@
  *   python3 tools/mini_mod.py build --level 5 mod/pignus.c
  * SPDX-License-Identifier: MIT */
 #define BT_APP 1
+/* The link at 1200 baud (Jeff, 2026-12-15: for margin): link.h's rate setting, measured on this
+ * radio both ways against the Pluto (docs/uv5rmini-characteristics.md, 12-08). REG_70 gain 0x40
+ * gives about 3 kHz of deviation at 1200 baud there (half the samples under 2.25 kHz, 95 % under
+ * 2.96, 99 % of the power in 7.3 kHz): inside a 12.5 kHz channel, where the link's own 0x60 reads
+ * 5.7 kHz. -D LINK_BAUD=2400 -D LINK_TXGAIN=0x00E0 gives back PR 1's link. */
+#ifndef LINK_BAUD
+#define LINK_BAUD 1200
+#endif
+#ifndef LINK_TXGAIN
+#define LINK_TXGAIN 0x00C0u
+#endif
 #ifndef NUS_NAME
 #define NUS_NAME "BLOWFANG PIG"         /* PigAlarm matches "Blowfang" (any case) or the NUS UUID */
 #endif
@@ -82,7 +93,8 @@ static void pig_screen(uint32_t now, int force) {
 int bt_app_start(const mm_api_t *api) {
   char t[48];
   link_arm(api, &pig_l);
-  mm_int(mm_put(t, "pig start " NUS_NAME " pa="), (int32_t)PIG_PA);
+  char *p = mm_int(mm_put(t, "pig start " NUS_NAME " pa="), (int32_t)PIG_PA);
+  mm_int(mm_put(p, " baud="), (int32_t)LINK_BAUD);
   say_fast(t);
   pig_screen(api->ms(), 1);
   return 0;

@@ -3,7 +3,7 @@
  * transmitter (the FIFO words between a clear and a send), with the P4's NUS writes coming in
  * through nusimg.c as nus_host.c drives it:
  *
- *   - an ALERT line written over NUS goes out as one over: the channel checked first, tx_on at
+ *   - an ALERT line written over NUS goes out as one over at 1200 baud: the channel checked first, tx_on at
  *     pa 0 (the amplifier off), the packet twice, "PIG ALERT TEMP=1.20 THRESH=2.00", read back
  *     by minilink.h's ml_open, then AG7EW in Morse, tx_off; the P4 gets "TX q=01 ..." and
  *     "TX OK q=01" as notifications;
@@ -72,7 +72,7 @@ static uint16_t regs[256];
 static uint16_t fifo[64];
 static int fifo_n, sending;
 static uint8_t pkts[16][ML_LEN];
-static int n_pkts, keyed_bad_writes;
+static int n_pkts, keyed_bad_writes, keyed_rate_bad;
 /* Morse: the tone's on and off spans while keyed (ms) */
 static int tone_on, n_spans;
 static uint32_t tone_t, spans[256][2];
@@ -105,6 +105,7 @@ static int fd_write(uint8_t r, uint16_t v) {
     if ((v & 0x0800) && keyed && n_pkts < 16) {
       uint8_t raw[128];
       for (int i = 0; i < fifo_n; i++) raw[2 * i] = (uint8_t)fifo[i], raw[2 * i + 1] = (uint8_t)(fifo[i] >> 8);
+      if (regs[0x72] != 0x3065 || regs[0x70] != 0x00C0) keyed_rate_bad++;   /* 1200 baud, gain 0x40 (~3 kHz) */
       if (fifo_n == ML_AIR / 2) memcpy(pkts[n_pkts++], raw + ML_PRE + 4, ML_LEN);
       else n_pkts += 100;                                  /* a wrong length: fails below */
       sending = 1;
@@ -197,7 +198,7 @@ int main(void) {
   ble_to_controller = capture;
 
   host_poll(now_ms_v);                                     /* starts: advertises, bt_app_start */
-  check(tuned_hz == ML_HZ && regs[0x58] == ML_REG58 && regs[0x72] == ML_REG72, "listens on 440.850, PHY D");
+  check(tuned_hz == ML_HZ && regs[0x58] == ML_REG58 && regs[0x72] == 0x3065, "listens on 440.850, PHY D at 1200 baud");
   {
     const u8 conn_evt[] = {0x3E, 19, 0x01, 0x00, 0x40, 0x00, 0x01, 0x00, 1, 2, 3, 4, 5, 6, 24, 0, 0, 0, 0x48, 0, 0};
     const u8 cccd_on[] = {0x12, 6, 0, 1, 0};
@@ -221,6 +222,7 @@ int main(void) {
   check(!strcmp(id, "AG7EW"), "the over ends in AG7EW in Morse");
   check(tx_off_calls == 1 && !keyed, "keyed down");
   check(!keyed_bad_writes, "only the modem and tone registers written while keyed");
+  check(!keyed_rate_bad, "each packet sent at 1200 baud (REG_72 3065) with gain 0x40 (REG_70 00C0)");
   printf("     notes: %s", notes);
   check(strstr(notes, "TX q=01 PIG ALERT TEMP=1.20 THRESH=2.00\n") && strstr(notes, "TX OK q=01\n"),
         "the P4 hears TX q=01 ... and TX OK q=01");

@@ -10,7 +10,7 @@ of TIM1, with the far end sending what the UV-5R Mini relay (pigalarm's mini/pig
   - -D PIG_HZ elsewhere (2 m, for the cross-band repeater later) tunes there.
 
 Run inside a blowfang checkout with pigrx.c, pigmsg.h and wheek.h copied to c/k6/mod/ (pigalarm's
-blowfang/install.sh does it). SPDX-License-Identifier: MIT"""
+blowfang/install.sh does it). The link runs at 1200 baud (PIG_BAUD). SPDX-License-Identifier: MIT"""
 import os
 import sys
 
@@ -19,10 +19,50 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_k6_i2s import START, need_clang, run  # noqa: E402
 from test_k6_gw import BLOCK, build  # noqa: E402
-from test_k6_minilink import DATA, ECHO, LinkAir, frame  # noqa: E402
+import test_k6_minilink as tm  # noqa: E402
+from test_k6_minilink import DATA, ECHO, frame  # noqa: E402
 
 TIM1, RCC, GPIOA = 0x40012C00, 0x40021000, 0x48000000
 SPK, LIGHT = 1 << 2, 1 << 7
+
+
+BAUD = 1200                                     # pigrx.c PIG_BAUD: the Mini's link.h gear, REG_72 0x3065
+LISTEN = {0x58: 0x00E1, 0x72: 0x3065, 0x5A: 0x076B, 0x5B: 0x3E36, 0x5C: 0x5625, 0x5D: 0x3F00, 0x5E: 0x0203}
+
+
+class LinkAir(tm.LinkAir):
+    """test_k6_minilink's air at BAUD: the far end's packet and its copy 1.2 s apart (a 1200 baud
+    packet with its preamble takes 0.9 s) inside 6 s of carrier, as the Mini's over is there"""
+
+    def __init__(self, sends=(), baud=BAUD, **kw):
+        super().__init__(sends, **kw)
+        self.baud = baud
+        self.word_us = 16 * 1_000_000 // baud
+        self.copies = [(us + 300_000 + k * 1_200_000, pkt, sw) for us, pkt, sw in sends for k in range(2)]
+        self.carriers = [(us, us + 6_000_000) for us, _, _ in sends] + list(kw.get("busy", ()))
+
+    REG72 = {1200: 0x3065, 2400: 0x60CB}
+
+    def _advance(self, us):
+        # the parent's timing at this rate: its module constants for the length of the call; and
+        # a receiver set to another rate never finds the sync
+        saved, ctrl = (tm.BAUD, tm.WORD_US), self.ctrl
+        tm.BAUD, tm.WORD_US = self.baud, self.word_us
+        if self.regs.get(0x72) != self.REG72[self.baud]:
+            self.ctrl &= ~0x1000
+        try:
+            super()._advance(us)
+        finally:
+            tm.BAUD, tm.WORD_US = saved
+            self.ctrl = ctrl
+
+    def read(self, reg, us):
+        saved = tm.WORD_US
+        tm.WORD_US = self.word_us
+        try:
+            return super().read(reg, us)
+        finally:
+            tm.WORD_US = saved
 
 
 class Board:
@@ -108,7 +148,8 @@ def test_alert_wheeks_and_strobes_once_per_over():
     air = LinkAir([(2_000_000, pig(1, a), False)])
     ret, said, board, tx, led, tunes, regs = play(air, PIG_SECONDS=14)
     assert ret == 1, said
-    assert said[0] == "pig start hz=440850000" and not tunes          # the pager's own: no tune
+    assert said[0] == "pig start hz=440850000 baud=1200" and not tunes   # the pager's own: no tune
+    assert all({r: w.get(r) for r in LISTEN} == LISTEN for w in air.heard_with), air.heard_with
     assert "pig rx ALERT q=01 r=-40 w=1" in said and "pig t " + a.decode() in said
     assert "pig ring ALERT k=0" in said
     assert said[-1] == "pig end rx=01 rings=01 bad=00", said
@@ -184,8 +225,8 @@ def test_either_byte_order_and_inverted():
 @need_clang
 def test_a_key_silences_the_ring():
     air = LinkAir([(2_000_000, pig(1, b"ALERT TEMP=0.50 THRESH=2.00"), False)])
-    # the first copy ends at about 2.9 s; a press 1.5 s into the ring
-    ret, said, board, *_ = play(air, keys=[(4_500_000, 4_700_000)], PIG_SECONDS=12)
+    # the first copy ends at about 3.2 s; a press 1.5 s into the ring
+    ret, said, board, *_ = play(air, keys=[(4_700_000, 4_900_000)], PIG_SECONDS=12)
     assert "pig ring ALERT k=1" in said, said
     t_on, t_off = board.spans("spk")[0]
     assert (t_off - t_on) / 1e6 < 2.5
@@ -202,8 +243,23 @@ def test_a_held_key_ends_it():
 def test_two_metres_tunes_there():
     air = LinkAir([(2_000_000, pig(1, b"TEST TEMP=21.50"), False)])
     ret, said, board, tx, led, tunes, _ = play(air, PIG_SECONDS=9, PIG_HZ="145550000u")
-    assert said[0] == "pig start hz=145550000" and tunes == [(145_550_000, 1)], (said, tunes)
+    assert said[0] == "pig start hz=145550000 baud=1200" and tunes == [(145_550_000, 1)], (said, tunes)
     assert ret == 1
+
+
+@need_clang
+def test_2400_build_still_reads_minilinks_rate():
+    air = LinkAir([(2_000_000, pig(1, b"TEST TEMP=21.50"), False)], baud=2400)
+    ret, said, *_ = play(air, PIG_SECONDS=9, PIG_BAUD=2400)
+    assert said[0] == "pig start hz=440850000 baud=2400" and ret == 1, said
+    assert air.heard_with[0][0x72] == 0x60CB and air.heard_with[0][0x58] == 0x00E9
+
+
+@need_clang
+def test_a_2400_packet_is_not_read_at_1200():
+    air = LinkAir([(2_000_000, pig(1, b"TEST TEMP=21.50"), False)], baud=2400)
+    ret, said, *_ = play(air, PIG_SECONDS=9)
+    assert ret == 0 and not any(l.startswith("pig rx") for l in said), said
 
 
 @need_clang
