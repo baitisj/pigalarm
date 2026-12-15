@@ -45,15 +45,40 @@ menu "PigAlarm Configuration"
 
         config PIGALARM_BME280_SDA_GPIO
             int "BME280 SDA GPIO"
-            default 20
+            default 31
             help
-                GPIO pin on the 40-pin header for BME280 SDA.
+                GPIO pin on the 40-pin header for BME280 SDA. Default GPIO31 = header pin 24.
 
         config PIGALARM_BME280_SCL_GPIO
             int "BME280 SCL GPIO"
-            default 21
+            default 30
             help
-                GPIO pin on the 40-pin header for BME280 SCL.
+                GPIO pin on the 40-pin header for BME280 SCL. Default GPIO30 = header pin 22.
+
+        config PIGALARM_BME280_I2C_HZ
+            int "BME280 I2C clock (Hz)"
+            default 10000
+            range 1000 400000
+            help
+                Kept slow for long sensor wires: 10 kHz gives slow edges time to settle (the BME280
+                has no minimum clock). A full poll still takes under 50 ms at this speed.
+
+        config PIGALARM_BME280_PWR_GPIO
+            int "GPIO driven high as the BME280's VCC (-1 = none, VCC on a 3V3 pin)"
+            default -1
+            range -1 54
+            help
+                For a connector whose VCC lands on a GPIO instead of a 3V3 pin. The pin is set to
+                its strongest drive and held high from boot. A BME280 draws about 1 mA while measuring.
+
+        config PIGALARM_BME280_GND_GPIO
+            int "GPIO driven low as the BME280's ground (-1 = none, GND on a GND pin)"
+            default 29
+            range -1 54
+            help
+                Lets the sensor's four wires (VCC GND SCL SDA) sit on four header pins in a row:
+                3V3 (pin 18), GPIO29 held low as ground (pin 20), SCL on GPIO30 (pin 22) and SDA
+                on GPIO31 (pin 24). The pin is set to its strongest drive and held low from boot.
 
         config PIGALARM_BME280_I2C_ADDR
             hex "BME280 I2C 7-bit Address (0x76 or 0x77)"

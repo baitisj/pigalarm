@@ -1,6 +1,7 @@
 #include "bme280_sensor.h"
 
 #include <string.h>
+#include "driver/gpio.h"
 #include "driver/i2c_master.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -22,7 +23,8 @@ static const char *TAG = "bme280";
 #define BME280_REG_CONFIG       0xF5
 #define BME280_REG_DATA_START   0xF7
 
-#define BME280_I2C_TIMEOUT_MS   200
+#define BME280_I2C_TIMEOUT_MS   1000    /* generous: slow clock, long wires */
+#define BME280_I2C_TRIES        3
 
 typedef struct {
     uint16_t dig_T1;
@@ -56,12 +58,26 @@ static uint32_t s_consecutive_errors = 0;
 static esp_err_t bme280_write_reg(uint8_t reg, uint8_t val)
 {
     uint8_t buf[2] = {reg, val};
-    return i2c_master_transmit(s_dev_handle, buf, sizeof(buf), BME280_I2C_TIMEOUT_MS);
+    esp_err_t err = ESP_FAIL;
+    for (int i = 0; i < BME280_I2C_TRIES && err != ESP_OK; i++) {
+        if (i > 0) {
+            vTaskDelay(pdMS_TO_TICKS(20));
+        }
+        err = i2c_master_transmit(s_dev_handle, buf, sizeof(buf), BME280_I2C_TIMEOUT_MS);
+    }
+    return err;
 }
 
 static esp_err_t bme280_read_regs(uint8_t reg, uint8_t *out, size_t len)
 {
-    return i2c_master_transmit_receive(s_dev_handle, &reg, 1, out, len, BME280_I2C_TIMEOUT_MS);
+    esp_err_t err = ESP_FAIL;
+    for (int i = 0; i < BME280_I2C_TRIES && err != ESP_OK; i++) {
+        if (i > 0) {
+            vTaskDelay(pdMS_TO_TICKS(20));
+        }
+        err = i2c_master_transmit_receive(s_dev_handle, &reg, 1, out, len, BME280_I2C_TIMEOUT_MS);
+    }
+    return err;
 }
 
 static esp_err_t bme280_probe_and_calibrate(void)
@@ -120,16 +136,47 @@ static esp_err_t bme280_probe_and_calibrate(void)
     }
 
     s_calibrated = true;
-    ESP_LOGI(TAG, "BME280 calibrated (addr=0x%02X, port=%d, SDA=%d, SCL=%d)",
+    ESP_LOGI(TAG, "BME280 calibrated (addr=0x%02X, port=%d, SDA=%d, SCL=%d, %d Hz)",
              CONFIG_PIGALARM_BME280_I2C_ADDR,
              CONFIG_PIGALARM_BME280_I2C_PORT,
              CONFIG_PIGALARM_BME280_SDA_GPIO,
-             CONFIG_PIGALARM_BME280_SCL_GPIO);
+             CONFIG_PIGALARM_BME280_SCL_GPIO,
+             CONFIG_PIGALARM_BME280_I2C_HZ);
     return ESP_OK;
+}
+
+/* Power the sensor from GPIOs when its wires sit on four header pins in a row (Kconfig) */
+static void bme280_power_pins(void)
+{
+    const int pins[2] = {
+        CONFIG_PIGALARM_BME280_PWR_GPIO,
+        CONFIG_PIGALARM_BME280_GND_GPIO,
+    };
+    bool any = false;
+    for (int i = 0; i < 2; i++) {
+        if (pins[i] < 0) {
+            continue;
+        }
+        gpio_config_t io = {
+            .pin_bit_mask = 1ULL << pins[i],
+            .mode = GPIO_MODE_OUTPUT,
+        };
+        gpio_config(&io);
+        gpio_set_drive_capability((gpio_num_t)pins[i], GPIO_DRIVE_CAP_3);
+        gpio_set_level((gpio_num_t)pins[i], i == 0 ? 1 : 0);
+        any = true;
+    }
+    if (any) {
+        ESP_LOGI(TAG, "BME280 power from GPIOs: VCC=%d, GND=%d (-1 = header pin)",
+                 CONFIG_PIGALARM_BME280_PWR_GPIO, CONFIG_PIGALARM_BME280_GND_GPIO);
+        vTaskDelay(pdMS_TO_TICKS(10));      /* BME280 start-up is 2 ms */
+    }
 }
 
 esp_err_t bme280_sensor_init(void)
 {
+    bme280_power_pins();
+
     i2c_master_bus_config_t bus_cfg = {
         .clk_source = I2C_CLK_SRC_DEFAULT,
         .i2c_port = CONFIG_PIGALARM_BME280_I2C_PORT,
@@ -149,7 +196,7 @@ esp_err_t bme280_sensor_init(void)
     i2c_device_config_t dev_cfg = {
         .dev_addr_length = I2C_ADDR_BIT_LEN_7,
         .device_address = CONFIG_PIGALARM_BME280_I2C_ADDR,
-        .scl_speed_hz = 100000,
+        .scl_speed_hz = CONFIG_PIGALARM_BME280_I2C_HZ,
     };
 
     err = i2c_master_bus_add_device(s_bus_handle, &dev_cfg, &s_dev_handle);
