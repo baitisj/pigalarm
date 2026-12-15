@@ -62,11 +62,51 @@
 #define PIG_PA 0u                       /* the image's power step for an over: 0, the amplifier off */
 #endif
 
+/* Bench only: -D PIG_SELF=n has the module give itself the first n of the lines below, as if the
+ * P4 had written them, the first PIG_SELF_FIRST_MS after it starts and then one every
+ * PIG_SELF_EVERY_MS behind the over before. It tests the transmitter end to end (a Pluto reading
+ * the link at 1200 baud) with no Bluetooth central. 0, the default, builds none of it. */
+#ifndef PIG_SELF
+#define PIG_SELF 0
+#endif
+#ifndef PIG_SELF_FIRST_MS
+#define PIG_SELF_FIRST_MS 5000u
+#endif
+#ifndef PIG_SELF_EVERY_MS
+#define PIG_SELF_EVERY_MS 10000u
+#endif
+
 static link_t pig_l;
 static link_tx_t pig_x;
 static int pig_busy, pig_kind_last;
 static uint8_t pig_seq, pig_q;
 static uint32_t pig_n_tx, pig_n_err, pig_n_rx, pig_n_skip, pig_show_t;
+#if PIG_SELF
+static const char *const pig_self[] = {
+    "TEST TEMP=21.50",
+    "ALERT TEMP=1.20 THRESH=2.00",
+    "CLEAR TEMP=3.40",
+    "FAULT BME280_LOST",
+};
+static uint32_t pig_self_n, pig_self_due;
+#endif
+
+/* the next line to relay: the P4's (nusimg.c's queue), else on a bench build one of its own */
+static int pig_next_line(char *line, int max, uint32_t now) {
+  int n = bt_nus_pop_line(line, max);
+#if PIG_SELF
+  if (n <= 0 && pig_self_n < (uint32_t)PIG_SELF && pig_self_n < sizeof pig_self / sizeof pig_self[0] &&
+      (int32_t)(now - pig_self_due) >= 0) {
+    char *p = mm_put(line, pig_self[pig_self_n++]);
+    *p = 0;
+    n = (int)(p - line);
+    say_fast("pig self");
+  }
+#else
+  (void)now;
+#endif
+  return n;
+}
 
 static char *pig_hex2(char *p, uint32_t v) {
   *p++ = "0123456789abcdef"[(v >> 4) & 15];
@@ -94,7 +134,13 @@ int bt_app_start(const mm_api_t *api) {
   char t[48];
   link_arm(api, &pig_l);
   char *p = mm_int(mm_put(t, "pig start " NUS_NAME " pa="), (int32_t)PIG_PA);
-  mm_int(mm_put(p, " baud="), (int32_t)LINK_BAUD);
+  p = mm_int(mm_put(p, " baud="), (int32_t)LINK_BAUD);
+#if PIG_SELF
+  mm_int(mm_put(p, " self="), (int32_t)PIG_SELF);
+  pig_self_due = api->ms() + PIG_SELF_FIRST_MS;
+#else
+  (void)p;
+#endif
   say_fast(t);
   pig_screen(api->ms(), 1);
   return 0;
@@ -143,13 +189,16 @@ int bt_app_poll(uint32_t now) {
       pig_busy = 0;
       pig_over_done();
       pig_screen(now, 1);
+#if PIG_SELF
+      pig_self_due = now + PIG_SELF_EVERY_MS;
+#endif
     }
     return 0;
   }
 
   if (link_poll(api, &pig_l)) pig_heard();
 
-  if (bt_nus_pop_line(line, (int)sizeof line) > 0) {
+  if (pig_next_line(line, (int)sizeof line, now) > 0) {
     n = pig_from_line(line, d);
     if (!n) {
       pig_n_skip++;

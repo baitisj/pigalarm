@@ -20,7 +20,13 @@ $cc -std=c11 -Wall -Werror -D NUS_HOST -I "$mod" "$here/nus_host.c" -o "$out/nus
 "$out/nus_host"
 $cc -std=c11 -Wall -Werror -D_DEFAULT_SOURCE -D NUS_HOST -D MM_NEED_LEVEL=5 -I "$here" -I "$mod" \
   "$here/host/pignus_host.c" -o "$out/pignus_host"
+$cc -std=c11 -Wall -Werror -D_DEFAULT_SOURCE -D NUS_HOST -D MM_NEED_LEVEL=5 -D PIG_SELF=2 -D PIG_PA=104u \
+  -I "$here" -I "$mod" "$here/host/pignus_host.c" -o "$out/pignus_host_self"
+"$out/pignus_host_self"
 "$out/pignus_host"
+$cc -std=c11 -Wall -Werror -D_DEFAULT_SOURCE -D NUS_HOST -D MM_NEED_LEVEL=5 -D PIG_SELF=2 -D PIG_PA=104u \
+  -I "$here" -I "$mod" "$here/host/pignus_host.c" -o "$out/pignus_host_self"
+"$out/pignus_host_self"
 
 "$here/install.sh" "$bf"
 (cd "$bf" && python3 -m pytest -q tests/test_k6_pigrx.py tests/test_k6_minilink.py)
