@@ -5,7 +5,7 @@ The log holds every BK4829 write while keyed ("us reg value", and "on"/"off" for
 This makes the modulating audio at 48 kHz: tone 1 from REG_71's word (f x 10.32444) and REG_70's
 gain (bits 14:8, on with bit 15), phase continuous, and the CTCSS tone (REG_07, on with REG_51
 bit 15). It checks:
-  - each over decodes with blowfang's APRS decoder (modem/aprs.py decode_any) as two good frames
+  - each over decodes with blowfang's APRS decoder (modem/aprs.py decode_any) as COPIES good frames
     "AG7EW>PIG-1:PIG TEST TEMP=21.50", then "AG7EW>PIG-2:PIG ALERT TEMP=1.20 THRESH=2.00"
     (PIG-<sequence>), flat, and at least once through a 300-3000 Hz voice band (a repeater's
     audio, with the CTCSS taken out);
@@ -20,6 +20,7 @@ import numpy as np
 from scipy.signal import butter, sosfilt, sosfiltfilt
 
 FS = 48000
+COPIES = 3              # mini/afsk_tx.h AFSK_COPIES: the packet sent this many times an over
 fails = 0
 
 
@@ -90,12 +91,12 @@ def main(bf, log):
         # space tone's boost for its plain decoder)
         hp = butter(4, 250, "highpass", fs=FS, output="sos")
         got = [aprs.describe(fr) for _, fr in aprs.decode_any(sosfiltfilt(hp, x), FS)]
-        check(got.count(want[k]) == 2, f"over {k + 1}: two frames '{want[k]}' (got {len(got)})")
+        check(got.count(want[k]) == COPIES, f"over {k + 1}: {COPIES} frames '{want[k]}' (got {len(got)})")
         sos = butter(4, [300, 3000], "bandpass", fs=FS, output="sos")
         got = [aprs.describe(fr) for _, fr in aprs.decode_any(sosfilt(sos, x), FS)]
         # (one copy at least: the bits sit on the image's timer, 21.3 us steps, and this plain
         # decoder behind a causal band-pass misses one copy of over 1 at one phase of that timer)
-        check(got.count(want[k]) >= 1, f"over {k + 1}: through a 300-3000 Hz voice band ({got.count(want[k])} of 2)")
+        check(got.count(want[k]) >= 1, f"over {k + 1}: through a 300-3000 Hz voice band ({got.count(want[k])} of {COPIES})")
         # the bit clock: tone changes on an 833.33 us grid within each packet (gaps of > 5 ms split)
         ch = [t for t, v in marks]
         worst, start = 0.0, None

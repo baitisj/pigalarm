@@ -24,6 +24,9 @@
  * 4.0 kHz deviation, the space near 4 kHz whatever its gain (the Pluto's captures, pigafsk-7, -8),
  * plus 0.9 kHz of CTCSS. 0x18 / 0x24 gave 2.9 / 4.0 kHz, the space 2.7 dB up, the cleanest bit
  * clock of the ladder off the air, and through the repeater the K6 read it as often as any.
+ * The 2200 Hz tone comes out some 4 dB over the 1200 Hz at one gain (the transmitter's own
+ * pre-emphasis), and the compander (REG_31 bit 3) is already off (it reads 0, pigafsk-14), so
+ * the squeeze is further on; the deviation can't be brought under about 4 kHz from here.
  * The bench measured a change's two writes at about 590 us of the 833 us bit (pigafsk-3, "w3=738":
  * 246 us left to wait). Tone 2 for the space would make a change one write, but the two
  * generators' phases run apart, so every change would jump the phase: blowfang's APRS decoder
@@ -58,7 +61,7 @@
 #define AFSK_FLAGS 40                   /* opening flags: 267 ms (the K6 wants 8 or more) */
 #endif
 #ifndef AFSK_COPIES
-#define AFSK_COPIES 2
+#define AFSK_COPIES 3                   /* through the repeater the K6 read about half the copies */
 #endif
 #ifndef AFSK_LEAD_MS
 #define AFSK_LEAD_MS 600u               /* CTCSS alone before the first packet */
