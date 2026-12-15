@@ -20,6 +20,10 @@
  * repeater's audio path loses some of the highs (pig2m-8: packets pre-emphasised by the sender
  * read 11 of 12, flat ones 4 to 8), so the 2200 Hz tone goes out louder than the 1200 Hz one:
  * AFSK_GAIN_MARK and AFSK_GAIN_SPACE (afsk_gain_mark / afsk_gain_space at run time, for a sweep).
+ * The transmitter compresses the tone generator hard: gains 0x06 to 0x40 all came out at 2.0 to
+ * 4.0 kHz deviation, the space near 4 kHz whatever its gain (the Pluto's captures, pigafsk-7, -8),
+ * plus 0.9 kHz of CTCSS. 0x18 / 0x24 gave 2.9 / 4.0 kHz, the space 2.7 dB up, the cleanest bit
+ * clock of the ladder off the air, and through the repeater the K6 read it as often as any.
  * The bench measured a change's two writes at about 590 us of the 833 us bit (pigafsk-3, "w3=738":
  * 246 us left to wait). Tone 2 for the space would make a change one write, but the two
  * generators' phases run apart, so every change would jump the phase: blowfang's APRS decoder
@@ -28,12 +32,11 @@
  *
  * The bit clock: the module API has the timer's 100 us ticks and delay_us. A packet (about half
  * a second) is sent in one go: each bit waits by delay_us for what is left of its 833.3 us after
- * the register writes (both timed against the ticks during the lead), and every 12 bits (10 ms,
- * 100 ticks exactly) the bits wait for the tick count, so the clock never drifts more than a
- * block's error. What runs beside it waits that half second: with AFSK_CLI (the default) the
- * CPU's interrupts are held off for the packet too, since the Bluetooth controller's (about 34 a
- * second with the P4 linked, job pigafsk-1) land inside bits and move their edges: that run's 32
- * packets all came to the K6 with a bad FCS. The link's supervision timeout outlasts a packet
+ * the register writes, timed against the ticks during the lead (afsk_time: the packet's own bits
+ * run dry, the tone off, until the rate is right). What runs beside it waits that half second:
+ * with AFSK_CLI (the default) the CPU's interrupts are held off for the packet too, so the
+ * Bluetooth controller's interrupts (about 34 a second with the P4 linked, job pigafsk-1) can't
+ * land inside bits and move their edges. The link's supervision timeout outlasts a packet
  * (0.7 s); the ticks and delay_us run off a timer, not an interrupt (the image itself runs with
  * interrupts off).
  *
@@ -46,10 +49,10 @@
 #include "link.h"
 
 #ifndef AFSK_GAIN_MARK
-#define AFSK_GAIN_MARK 0x28u            /* REG_70 tone 1 gain (bits 14:8) for 1200 Hz */
+#define AFSK_GAIN_MARK 0x18u            /* REG_70 tone 1 gain (bits 14:8) for 1200 Hz */
 #endif
 #ifndef AFSK_GAIN_SPACE
-#define AFSK_GAIN_SPACE 0x48u           /* and for 2200 Hz: some 5 dB over the mark */
+#define AFSK_GAIN_SPACE 0x24u           /* and for 2200 Hz (pigafsk-11/12, below) */
 #endif
 #ifndef AFSK_FLAGS
 #define AFSK_FLAGS 40                   /* opening flags: 267 ms (the K6 wants 8 or more) */
@@ -110,6 +113,8 @@ typedef struct {
   uint16_t r51, r07;                    /* put back at the over's end */
   int32_t wait_chg, wait_same;          /* delay_us in thirds of a us: a bit with the tone changed, without */
   uint16_t tick_step, pkt_ms;           /* the ticks' smallest step seen; the last packet's ms */
+  int16_t trim;                         /* thirds of a us a bit the dry runs took off (afsk_time) */
+  uint8_t raw;                          /* 1: the bits on the image's timer 2 itself (AFSK_RAW) */
   uint16_t bat_idle, bat_tx;
 } afsk_tx_t;
 
@@ -194,21 +199,104 @@ static inline void afsk_tx_begin(const mm_api_t *api, afsk_tx_t *x, const uint8_
   x->bat_idle = x->bat_tx = 0;
 }
 
-/* the writes' and delay_us's own time, the tone off: what a bit waits by delay_us after its
-   writes (or none) to fill 833.3 us, timed over AFSK_CAL_N bits each way (0.2 s): by the ticks
-   when they are seen to step by one (the 100 us the API says: within 0.05 %), else by the ms
-   clock (0.5 %). The bench's first two runs timed 48 bits by the ticks and kept the bits on the
-   ticks every 12, and the K6 read none of 64 packets (pigafsk-1, -2); x->tick_step says what the
-   ticks did (the smallest step seen). */
 #ifndef AFSK_CAL_N
-#define AFSK_CAL_N 240
+#define AFSK_CAL_N 120
 #endif
-#ifndef AFSK_TICKSYNC
-#define AFSK_TICKSYNC 0                 /* 1: every 12 bits wait for the ticks (100 per 10 ms) */
+#ifndef AFSK_STEER
+#define AFSK_STEER 12                   /* bits between looks at the ticks in a packet; 0: none */
 #endif
+/* a packet's bits from the line: the tone's word and gain written at each change, then a
+   delay_us for what is left of the bit (the thirds of a us carried on). dry: the same writes
+   with the tone off (REG_70 0), for afsk_time */
+/* The image's timer 2 (radios/uv5rmini/system/tick.c: the 24 MHz crystal / 512, 46,875 Hz, 16
+   bits), read straight: a bit is 46875 / 1200 = 39.0625 of its counts, 625 sixteenths, so each
+   bit's edge is due at a count from the packet's start, within a count (21 us), and nothing
+   drifts. delay_us can't do that: it is counted in those 21 us steps from wherever the timer
+   stands, and keyed it polls the image (the cable, the keys), which every 100 ms or so took
+   some 0.4 ms (pigafsk-9 and -10: the Pluto's capture read back bit by bit, a bit gained or
+   lost about every 120). The timer is only read. AFSK_RAW 0, or a timer the image found
+   stopped (the ticks then step by 10), times the bits by delay_us as calibrated below. */
+#ifndef AFSK_RAW
+#define AFSK_RAW 1
+#endif
+#ifdef NUS_HOST
+uint16_t afsk_host_t2(void);
+#define AFSK_T2() afsk_host_t2()
+#else
+#define AFSK_T2() ((uint16_t)*(volatile uint32_t *)0x1E0604u)
+#endif
+#define AFSK_T2_BIT16 625u              /* sixteenths of a count a bit */
+
+static inline void afsk_bits(const mm_api_t *api, afsk_tx_t *x, int n, int dry) {
+  uint32_t acc = 0, d, k0;
+  if (x->raw) {
+    uint32_t el16 = 0, due16 = 0;
+    uint16_t last = AFSK_T2(), now;
+    int cur = -1;
+    for (int i = 0; i < n; i++) {
+      int s = (x->tone[i >> 3] >> (i & 7)) & 1;
+      if (s != cur) {
+        api->fd_write(0x71, s ? AFSK_W_SPACE : AFSK_W_MARK);
+        api->fd_write(0x70, dry ? 0u : (uint16_t)(0x8000u | (uint32_t)(s ? afsk_gain_space : afsk_gain_mark) << 8));
+        cur = s;
+      }
+      due16 += AFSK_T2_BIT16;
+      do {
+        now = AFSK_T2();
+        el16 += (uint32_t)(uint16_t)(now - last) * 16u;
+        last = now;
+      } while (el16 < due16);
+    }
+    return;
+  }
+  k0 = api->ticks();
+  int32_t adj = 0;                      /* thirds of a us a bit, from the ticks (AFSK_STEER) */
+  int cur = -1;
+  for (int i = 0; i < n; i++) {
+    if (AFSK_STEER && x->tick_step == 1 && i && i % AFSK_STEER == 0) {
+      /* the ticks against the bits so far: half the difference made up over the next block, so
+         the packet can't drift off the grid (a tick is 100 us: no bit waits on one) */
+      int32_t late3 = (int32_t)(3u * 100u * (api->ticks() - k0)) - i * 2500;
+      adj = -late3 / (2 * AFSK_STEER);
+    }
+    int s = (x->tone[i >> 3] >> (i & 7)) & 1;
+    int chg = s != cur;
+    if (chg) {
+      api->fd_write(0x71, s ? AFSK_W_SPACE : AFSK_W_MARK);
+      api->fd_write(0x70, dry ? 0u : (uint16_t)(0x8000u | (uint32_t)(s ? afsk_gain_space : afsk_gain_mark) << 8));
+      cur = s;
+    }
+    {
+      int32_t w = (chg ? x->wait_chg : x->wait_same) + adj;
+      acc += (uint32_t)(w > 0 ? w : 0);
+    }
+    d = acc / 3u;
+    acc -= d * 3u;
+    api->delay_us(d);
+  }
+}
+
+/* what a bit waits by delay_us after its writes (or none) to fill 833.3 us. First the writes'
+   and delay_us's own time, the tone off, over AFSK_CAL_N bits each way; then the packet's own
+   first AFSK_TRIM_N bits run dry twice, each run's error taken off every bit, since the loop
+   around the writes costs time too: with the first step alone the bits came out 0.44 % long
+   (1194.7 baud: the Mini's own ms, 529 for 632 bits, and the Pluto's capture, read back bit by
+   bit in pigafsk-9, an extra bit every 120 or so), and no receiver read a packet. All timed by
+   the ticks when they are seen to step by one (the 100 us the API says), else by the ms clock;
+   x->tick_step says what the ticks did, x->trim what the dry runs took off. All of it runs
+   inside the lead, the CTCSS on (about 0.5 s). */
+
+#ifndef AFSK_TRIM_N
+#define AFSK_TRIM_N 160
+#endif
+static inline uint32_t afsk_us(const mm_api_t *api, const afsk_tx_t *x, uint32_t ms0, uint32_t k0) {
+  return x->tick_step == 1 ? (api->ticks() - k0) * 100u : (api->ms() - ms0) * 1000u;
+}
+
 static inline void afsk_time(const mm_api_t *api, afsk_tx_t *x) {
   enum { N = AFSK_CAL_N, D = 700 };
   uint32_t ic, t, chg, same, k0, k1;
+  int n = x->nbits < AFSK_TRIM_N ? x->nbits : AFSK_TRIM_N;
   AFSK_HOLD(ic);                        /* (timed as the packets run: interrupts held off) */
   x->tick_step = 0xFFFF;
   for (k0 = api->ticks(), t = 0; t < 200; t++) {
@@ -217,50 +305,45 @@ static inline void afsk_time(const mm_api_t *api, afsk_tx_t *x) {
     if (k1 != k0 && k1 - k0 < x->tick_step) x->tick_step = (uint16_t)(k1 - k0);
     k0 = k1;
   }
-  /* by the ticks when they step by one (0.05 %), else by the ms clock */
+  x->trim = 0;
+  x->wait_chg = x->wait_same = 0;
+  x->raw = (uint8_t)(AFSK_RAW && x->tick_step == 1);
+  if (x->raw) {                                  /* timed by the timer itself: nothing to learn */
+    AFSK_LET(ic);
+    return;
+  }
   t = api->ms(), k0 = api->ticks();
   for (int i = 0; i < N; i++) {                  /* the writes of a change of tone, the tone off */
     api->fd_write(0x71, AFSK_W_MARK);
     api->fd_write(0x70, 0);
     api->delay_us(D);
   }
-  chg = x->tick_step == 1 ? (api->ticks() - k0) * 100u : (api->ms() - t) * 1000u;   /* us, N bits with writes */
+  chg = afsk_us(api, x, t, k0);
   t = api->ms(), k0 = api->ticks();
   for (int i = 0; i < N; i++) api->delay_us(D);
-  same = x->tick_step == 1 ? (api->ticks() - k0) * 100u : (api->ms() - t) * 1000u;
-  AFSK_LET(ic);
+  same = afsk_us(api, x, t, k0);
   /* in thirds of a us: a bit is 2500 of them exactly */
   x->wait_chg = 3 * D + (int32_t)(N * 2500u - 3u * chg) / N;
   x->wait_same = 3 * D + (int32_t)(N * 2500u - 3u * same) / N;
+  for (int r = 0; r < 2 && n > 0; r++) {
+    int32_t e;
+    t = api->ms(), k0 = api->ticks();
+    afsk_bits(api, x, n, 1);
+    e = ((int32_t)(3u * afsk_us(api, x, t, k0)) - n * 2500) / n;   /* thirds of a us a bit too long */
+    x->wait_chg -= e;
+    x->wait_same -= e;
+    x->trim = (int16_t)(x->trim + e);
+  }
+  AFSK_LET(ic);
   if (x->wait_chg < 0) x->wait_chg = 0;
   if (x->wait_same < 0) x->wait_same = 0;
 }
 
 /* one packet, waited out (about half a second) */
 static inline void afsk_play(const mm_api_t *api, afsk_tx_t *x) {
-  uint32_t ic, t0, acc = 0, d;
-  int cur = -1;
+  uint32_t ic;
   AFSK_HOLD(ic);
-  t0 = api->ticks();
-  for (int i = 0; i < x->nbits; i++) {
-    int s = (x->tone[i >> 3] >> (i & 7)) & 1;
-    int chg = s != cur;
-    if (chg) {
-      api->fd_write(0x71, s ? AFSK_W_SPACE : AFSK_W_MARK);
-      api->fd_write(0x70, (uint16_t)(0x8000u | (uint32_t)(s ? afsk_gain_space : afsk_gain_mark) << 8));
-      cur = s;
-    }
-    acc += (uint32_t)(chg ? x->wait_chg : x->wait_same);     /* (the thirds carried on) */
-    d = acc / 3u;
-    acc -= d * 3u;
-    if (AFSK_TICKSYNC && (i + 1) % 12 == 0) {   /* 12 bits are 100 ticks: wait for the count */
-      uint32_t due = t0 + (uint32_t)(i + 1) / 12u * 100u;
-      api->delay_us(d > 40u ? d - 40u : 0u);
-      while ((int32_t)(api->ticks() - due) < 0) {}
-    } else {
-      api->delay_us(d);
-    }
-  }
+  afsk_bits(api, x, x->nbits, 0);
   api->fd_write(0x70, 0);
   AFSK_LET(ic);
 }

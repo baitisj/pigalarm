@@ -56,6 +56,10 @@ static void tune(uint32_t hz, int wide) { (void)hz, (void)wide; }
 static uint32_t rx_hz(void) { return 440850000u; }
 static uint32_t batt(void) { return 731; }
 static uint32_t ticks(void) { t_us += 1u; return (uint32_t)(t_us / 100u); }   /* a read takes 1 us */
+uint16_t afsk_host_t2(void) {                  /* the image's timer 2: 46,875 Hz, 16 bits */
+  t_us += 1u;
+  return (uint16_t)(t_us * 46875u / 1000000u);
+}
 static void delay_us(uint32_t us) { t_us += us; }
 
 static uint16_t fd_read(uint8_t r) {

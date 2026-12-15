@@ -284,6 +284,8 @@ static void pig_over_done(void) {
     q = mm_int(mm_put(q, " tk="), pig_x.tick_step);
     q = mm_int(mm_put(q, " bits="), pig_x.nbits);
     q = mm_int(mm_put(q, " ms="), pig_x.pkt_ms);
+    q = mm_int(mm_put(q, " trim="), pig_x.trim);
+    q = mm_int(mm_put(q, " raw="), pig_x.raw);
     *q = 0;
     say_fast(u);
   }
@@ -355,16 +357,26 @@ int bt_app_poll(uint32_t now) {
 #if PIG_AFSK
 #if PIG_AFSK_SWEEP
     {
-      /* tone 1 gains (mark 1200 Hz, space 2200 Hz): flat, then the space 4, 6 and 8 dB up */
-      static const uint8_t g[4][2] = {
-          {0x40, 0x40},
-          {0x30, 0x4C},
-          {0x28, 0x50},
-          {0x20, 0x50},
+      /* tone 1 gains (mark 1200 Hz, space 2200 Hz). 1: flat, then the space 4, 6 and 8 dB up;
+         the Pluto read every one of them at 3.3-4.0 kHz deviation, the twist under 2 dB: the
+         transmitter's limiter (pigafsk-7). 2: a ladder under it, the space some 4 dB up */
+      static const uint8_t g[2][4][2] = {
+          {
+              {0x40, 0x40},
+              {0x30, 0x4C},
+              {0x28, 0x50},
+              {0x20, 0x50},
+          },
+          {
+              {0x06, 0x0A},
+              {0x0A, 0x10},
+              {0x10, 0x18},
+              {0x18, 0x24},
+          },
       };
-      int k = (int)(pig_seq % 4u);
-      afsk_gain_mark = g[k][0];
-      afsk_gain_space = g[k][1];
+      int k = (int)(pig_seq % 4u), w = PIG_AFSK_SWEEP > 1;
+      afsk_gain_mark = g[w][k][0];
+      afsk_gain_space = g[w][k][1];
       afsk_ssid = k + 1;
     }
 #endif
