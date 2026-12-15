@@ -100,6 +100,18 @@ menu "PigAlarm Configuration"
                 How often to re-send ntfy and BLE radio alerts while an alarm remains active (unless silenced).
     endmenu
 
+    menu "Display Settings"
+        config PIGALARM_SCREENSAVER_SEC
+            int "Screen saver: seconds idle before the screen turns off (0 = never)"
+            default 120
+            range 0 3600
+            help
+                Default for the touchscreen's screen-saver setting (the lower-right button cycles
+                2 min, 10 min and never; the choice is saved in NVS). The backlight goes off and the
+                screen goes black; a tap wakes it without pressing anything underneath. An alarm
+                that is active and not silenced wakes the screen and keeps it on.
+    endmenu
+
     menu "BLE Nordic UART Service (Blowfang) Settings"
         config PIGALARM_BLE_ENABLE
             bool "Enable BLE NUS Client to Blowfang HT"

@@ -18,6 +18,7 @@ typedef struct {
     int32_t hysteresis_decic;   /* Clear hysteresis in tenths of deg C (e.g. 10 = 1.0 C) */
     uint32_t realert_min;       /* Periodic re-alert interval in minutes */
     pigalarm_unit_mode_t unit_mode;
+    uint16_t screensaver_s;     /* Seconds idle before the screen turns off; 0 = never */
 } pigalarm_settings_t;
 
 /**
@@ -39,6 +40,11 @@ esp_err_t app_config_set_threshold_decic(int32_t threshold_decic);
  * Update display unit preference (MKS vs Freedom Units) and persist to NVS.
  */
 esp_err_t app_config_set_unit_mode(pigalarm_unit_mode_t mode);
+
+/**
+ * Update the screen-saver timeout (seconds idle, 0 = never, at most 3600) and persist to NVS.
+ */
+esp_err_t app_config_set_screensaver_s(uint16_t seconds);
 
 /**
  * Helper conversions between internal MKS (deg C) and display Freedom Units (deg F).

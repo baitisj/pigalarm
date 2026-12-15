@@ -5,6 +5,8 @@
 #include "alert_manager.h"
 #include "app_config.h"
 #include "ble_nus_client.h"
+#include "bsp/display.h"
+#include "esp_log.h"
 #include "lvgl.h"
 #include "ui_icons.h"
 #include "wifi_manager.h"
@@ -47,7 +49,95 @@ static lv_obj_t *s_btn_unit = NULL;
 static lv_obj_t *s_img_unit = NULL;
 static lv_obj_t *s_lbl_unit = NULL;
 
+/* Screen saver: after the saved idle time the backlight goes off and a black layer covers the
+ * screen; a tap on it wakes the screen without reaching the button underneath. An alarm that is
+ * active and not silenced, or any new alert, wakes it and keeps it on. */
+static const char *TAG = "ui";
+static const uint16_t SAVER_STEPS_S[] = {
+    120,
+    600,
+    0,
+};
+static lv_obj_t *s_btn_saver = NULL;
+static lv_obj_t *s_lbl_saver = NULL;
+static lv_obj_t *s_saver_layer = NULL;
+static bool s_saving = false;
+static uint32_t s_seen_alert_count = 0;
+
 static void ui_refresh(lv_timer_t *timer);
+
+static void saver_wake(const char *why)
+{
+    lv_display_trigger_activity(NULL);
+    if (!s_saving) {
+        return;
+    }
+    s_saving = false;
+    lv_obj_add_flag(s_saver_layer, LV_OBJ_FLAG_HIDDEN);
+    esp_err_t err = bsp_display_backlight_on();
+    ESP_LOGI(TAG, "Screen on (%s); backlight on: %s", why, esp_err_to_name(err));
+}
+
+static void saver_sleep(uint16_t idle_s)
+{
+    s_saving = true;
+    lv_obj_remove_flag(s_saver_layer, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(s_saver_layer);
+    esp_err_t err = bsp_display_backlight_off();
+    ESP_LOGI(TAG, "Screen saver after %u s idle; backlight off: %s", (unsigned)idle_s, esp_err_to_name(err));
+}
+
+static void on_saver_tap(lv_event_t *e)
+{
+    (void)e;
+    saver_wake("tap");
+}
+
+static void saver_label(uint16_t seconds)
+{
+    char buf[24];
+    if (seconds == 0) {
+        snprintf(buf, sizeof(buf), "SCREEN\nALWAYS ON");
+    } else if (seconds % 60 == 0) {
+        snprintf(buf, sizeof(buf), "SCREEN OFF\nAFTER %u MIN", (unsigned)(seconds / 60));
+    } else {
+        snprintf(buf, sizeof(buf), "SCREEN OFF\nAFTER %u S", (unsigned)seconds);
+    }
+    lv_label_set_text(s_lbl_saver, buf);
+}
+
+static void on_cycle_saver(lv_event_t *e)
+{
+    (void)e;
+    pigalarm_settings_t cfg;
+    app_config_get(&cfg);
+    size_t n = sizeof(SAVER_STEPS_S) / sizeof(SAVER_STEPS_S[0]);
+    size_t next = 0;
+    for (size_t i = 0; i < n; i++) {
+        if (SAVER_STEPS_S[i] == cfg.screensaver_s) {
+            next = (i + 1) % n;
+            break;
+        }
+    }
+    app_config_set_screensaver_s(SAVER_STEPS_S[next]);
+    saver_label(SAVER_STEPS_S[next]);
+}
+
+static void saver_tick(const pigalarm_settings_t *cfg, const alert_snapshot_t *snap)
+{
+    if (snap->alert_count != s_seen_alert_count) {
+        s_seen_alert_count = snap->alert_count;
+        saver_wake("new alert");
+    }
+    if (snap->state != ALERT_STATE_NORMAL && !snap->silenced) {
+        saver_wake("alarm active");
+        return;
+    }
+    if (!s_saving && cfg->screensaver_s > 0 &&
+        lv_display_get_inactive_time(NULL) >= (uint32_t)cfg->screensaver_s * 1000u) {
+        saver_sleep(cfg->screensaver_s);
+    }
+}
 
 static float display_temp(float temp_c, pigalarm_unit_mode_t mode)
 {
@@ -152,6 +242,10 @@ static void ui_refresh(lv_timer_t *timer)
 
     alert_snapshot_t snap;
     alert_manager_get_snapshot(&snap);
+
+    if (s_saver_layer) {
+        saver_tick(&cfg, &snap);
+    }
 
     const pigalarm_unit_mode_t mode = cfg.unit_mode;
     const char *u = unit_suffix(mode);
@@ -454,6 +548,41 @@ void ui_main_init(void)
     lv_label_set_text(s_lbl_unit, "°F");
     lv_obj_set_style_text_font(s_lbl_unit, &lv_font_montserrat_28, 0);
     lv_obj_set_style_text_color(s_lbl_unit, COL_TEXT, 0);
+
+    /* ---- Lower-Right Screen Saver Button (cycles 2 min, 10 min, always on) ---- */
+    s_btn_saver = lv_button_create(scr);
+    lv_obj_set_size(s_btn_saver, 232, 80);
+    lv_obj_align(s_btn_saver, LV_ALIGN_BOTTOM_RIGHT, -24, -24);
+    lv_obj_set_style_bg_color(s_btn_saver, COL_CARD, 0);
+    lv_obj_set_style_border_color(s_btn_saver, COL_CARD_BORDER, 0);
+    lv_obj_set_style_border_width(s_btn_saver, 2, 0);
+    lv_obj_set_style_radius(s_btn_saver, 18, 0);
+    lv_obj_add_event_cb(s_btn_saver, on_cycle_saver, LV_EVENT_CLICKED, NULL);
+    s_lbl_saver = lv_label_create(s_btn_saver);
+    lv_obj_set_style_text_font(s_lbl_saver, &lv_font_montserrat_18, 0);
+    lv_obj_set_style_text_color(s_lbl_saver, COL_TEXT, 0);
+    lv_obj_set_style_text_align(s_lbl_saver, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_center(s_lbl_saver);
+    {
+        pigalarm_settings_t cfg;
+        app_config_get(&cfg);
+        saver_label(cfg.screensaver_s);
+    }
+
+    /* The screen saver's black layer, above everything, catching the waking tap */
+    s_saver_layer = lv_obj_create(lv_layer_top());
+    lv_obj_remove_style_all(s_saver_layer);
+    lv_obj_set_size(s_saver_layer, LV_PCT(100), LV_PCT(100));
+    lv_obj_set_style_bg_color(s_saver_layer, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(s_saver_layer, LV_OPA_COVER, 0);
+    lv_obj_add_flag(s_saver_layer, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(s_saver_layer, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_event_cb(s_saver_layer, on_saver_tap, LV_EVENT_RELEASED, NULL);
+    {
+        alert_snapshot_t snap;
+        alert_manager_get_snapshot(&snap);
+        s_seen_alert_count = snap.alert_count;
+    }
 
     /* Refresh UI every 1 second */
     ui_refresh(NULL);

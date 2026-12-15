@@ -15,6 +15,7 @@ Internally, all measurements, thresholds, trend buffers, NVS storage, and BLE co
 - **BME280 Monitoring (`I2C Port 1`):** Forced-mode sampling to minimize self-heating, full Bosch compensation formulas, chip-ID verification on every poll, automatic I2C bus recovery, and `SENSOR_FAULT` alarming after consecutive misses.
 - **Alert State Machine:** Configurable threshold (persisted in NVS), clear hysteresis, periodic re-alerts while active, **Silence** toggle, and a **Test Alert** button.
 - **720 × 1280 LVGL v9 Dashboard:** Live status badges (`Wi-Fi`, `BLE HT`, `BME280`), large temperature/humidity/pressure card, rolling 120-sample trend chart with threshold line, `-`/`+` threshold controls, and lower-left Eagle/Globe unit toggle.
+- **Screen Saver:** After 2 minutes with no touch the backlight turns off and the screen goes black. A tap wakes it and doesn't press the button under your finger. The lower-right button cycles 2 min, 10 min and always on, and the choice is saved in NVS (default: `CONFIG_PIGALARM_SCREENSAVER_SEC`). An active, unsilenced alarm or any new alert wakes the screen and keeps it on.
 - **BLE NUS Client:** Connects to Blowfang's Nordic UART Service (`6E400001-...`). See [docs/BLE_PROTOCOL.md](docs/BLE_PROTOCOL.md).
 - **Radio Relay (`blowfang/`):** The UV-5R Mini's NUS-to-70 cm relay module and the K6's alert receiver, built inside a [blowfang](https://github.com/baitisj/blowfang) checkout. See [docs/RADIO_RELAY.md](docs/RADIO_RELAY.md).
 
