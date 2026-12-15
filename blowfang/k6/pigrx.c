@@ -9,6 +9,8 @@
    hears it. The packet's data is pigmsg.h's: "PIG ALERT TEMP=1.20 THRESH=2.00" and so on.
 
    Receive only (level 2): this module never keys the transmitter, so it needs no ID of its own.
+   The bench's armed build (-D PIG_ARM=1, level 4) is the one exception: its go cue is AG7EW in
+   Morse at the K6's low power, before it listens.
    It listens on PIG_HZ, the pager's 440.850 by default. Built with another -D PIG_HZ (a 2 m
    output of a cross-band repeater later, Jeff 2026-12-15) it tunes there for as long as it runs,
    and the radio goes back to the pager's frequency when it returns.
@@ -37,13 +39,36 @@
      pig other D q=02 n=0c                 a link packet that is not an alert
      pig end rx=03 rings=02 bad=00
    Returns the alerts rung, -4 (TIM1 already running: something else is playing).
-   Ends after PIG_SECONDS (0: never), or when a key is held for a second outside a ring.
+   Ends after PIG_SECONDS (10 minutes; 0: never), or when a key is held for a second outside a
+   ring.
 
    Build (inside blowfang, with this file, pigmsg.h and wheek.h copied to c/k6/mod/):
      python -m modem.k6 mod pigrx.wav c/k6/mod/pigrx.c --api-level 2 --key-file KEY
    SPDX-License-Identifier: MIT */
+#ifndef PIG_ARM
+#define PIG_ARM 0               /* 1: the bench's armed cable-out test (blowfang docs/armed-tests.md):
+                                   PIGALARM / ARMED / PULL CABLE / THEN ANY KEY, then AG7EW in Morse
+                                   at the K6's low power (the cue the job's `pluto cue` step hears
+                                   before it sends the alert), then it listens PIG_SECONDS from the
+                                   go. Needs level 4 (the cue keys the K6 at its low power) */
+#endif
+#ifndef PIG_ARM_DTMF
+#define PIG_ARM_DTMF 10         /* the DTMF digit (0-9) that is a go too; 10: none, only a key. Keep it
+                                   off for a cable-out test: a DTMF 1 started run b1 with the cable
+                                   still in (2026-12-14). The bench runner takes no negative -D */
+#endif
+#ifndef PIG_ARM_WAIT_S
+#define PIG_ARM_WAIT_S 1800     /* the longest wait for the go */
+#endif
+#if PIG_ARM
+#define K6_MODULE_LEVEL 4
+#else
 #define K6_MODULE_LEVEL 2
+#endif
 #include "../k6_mod.h"
+#if PIG_ARM
+#include "arm_k6.h"
+#endif
 #include "minilink.h"
 #include "pigmsg.h"
 #include "wheek.h"
@@ -72,7 +97,8 @@ K6_MODULE_NAME("PIGALARM");
 #define WORD_MS (16000 / PIG_BAUD)
 #define WORDS_Q10 ((PIG_BAUD * 1024 + 8000) / 16000)
 #ifndef PIG_SECONDS
-#define PIG_SECONDS 0           /* how long it listens (0: until a held key) */
+#define PIG_SECONDS 600         /* how long it listens: 10 minutes (Jeff, 2026-12-14), long enough to
+                                   walk from the radio to the sender; 0: until a held key */
 #endif
 #ifndef PIG_DUP_MS
 #define PIG_DUP_MS 30000        /* a packet with the last one's sequence number this soon: a copy */
@@ -501,11 +527,31 @@ __attribute__((noinline)) static int run(const k6_api_t *api, pig_t *c) {
   return (int)c->n_rings;
 }
 
+#if PIG_ARM
+/* the go before it listens: -> 0, or -7 (no go: nothing was sent) */
+__attribute__((noinline)) static int pig_arm(const k6_api_t *api) {
+  arm_t a;
+  arm_cfg_t ac;
+  ac.name = "PIGALARM";
+  ac.wait_s = PIG_ARM_WAIT_S;
+  ac.hz = 0;                        /* stays on the pager's 440.850: the cue goes out there */
+  ac.dtmf = PIG_ARM_DTMF;
+  ac.clear_dbm = 0;                 /* sent over the cable: arms at once */
+  ac.cue = 1;
+  ac.cable_out = 1;
+  arm_init(&a, api);
+  return arm_go(&a, &ac) == ARM_NO ? -7 : 0;
+}
+#endif
+
 int k6_main(const k6_api_t *api) {
   pig_t st;
   if (rd(TIM_CR1) & 1) {
     api->say("pig: TIM1 busy");
     return -4;
   }
+#if PIG_ARM
+  if (pig_arm(api)) return -7;
+#endif
   return run(api, &st);
 }
