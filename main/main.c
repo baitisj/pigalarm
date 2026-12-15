@@ -48,7 +48,11 @@ void app_main(void)
         },
     };
     bsp_display_start_with_config(&disp_cfg);
-    bsp_display_backlight_on();
+    {
+        pigalarm_settings_t cfg;
+        app_config_get(&cfg);
+        bsp_display_brightness_set(cfg.brightness_pct);    /* the saved brightness, not full */
+    }
 
     bsp_display_lock(-1);
     ui_main_init();

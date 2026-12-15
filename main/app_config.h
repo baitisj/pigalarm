@@ -18,7 +18,13 @@ typedef struct {
     int32_t hysteresis_decic;   /* Clear hysteresis in tenths of deg C (e.g. 10 = 1.0 C) */
     uint32_t realert_min;       /* Periodic re-alert interval in minutes */
     pigalarm_unit_mode_t unit_mode;
+    uint16_t screensaver_s;     /* Seconds idle before the screen turns off; 0 = never */
+    uint8_t brightness_pct;     /* Backlight brightness, 10..100 % */
+    uint32_t boot_count;        /* Boots since NVS was last erased (shows settings persist) */
 } pigalarm_settings_t;
+
+#define PIGALARM_BRIGHTNESS_MIN_PCT 10
+#define PIGALARM_BRIGHTNESS_MAX_PCT 100
 
 /**
  * Initialize NVS and load persisted settings (falling back to Kconfig defaults).
@@ -41,6 +47,16 @@ esp_err_t app_config_set_threshold_decic(int32_t threshold_decic);
 esp_err_t app_config_set_unit_mode(pigalarm_unit_mode_t mode);
 
 /**
+ * Update the screen-saver timeout (seconds idle, 0 = never, at most 3600) and persist to NVS.
+ */
+esp_err_t app_config_set_screensaver_s(uint16_t seconds);
+
+/**
+ * Update the backlight brightness (clamped to 10..100 %) and persist to NVS.
+ */
+esp_err_t app_config_set_brightness_pct(uint8_t percent);
+
+/**
  * Helper conversions between internal MKS (deg C) and display Freedom Units (deg F).
  */
 static inline float c_to_f(float temp_c) {
@@ -49,6 +65,10 @@ static inline float c_to_f(float temp_c) {
 
 static inline float decic_to_c(int32_t decic) {
     return (float)decic / 10.0f;
+}
+
+static inline float f_to_c(float temp_f) {
+    return (temp_f - 32.0f) * 5.0f / 9.0f;
 }
 
 #ifdef __cplusplus

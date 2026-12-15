@@ -14,14 +14,15 @@ PigAlarm matches peers advertising either the NUS 128-bit Service UUID or a loca
 
 ## Line Protocol (MKS Units)
 
-All commands are ASCII, newline-terminated (`\n`), and always use **MKS (°C)** values:
+All commands are ASCII, newline-terminated (`\n`), and always use **MKS (°C)** values. `TEMP=NA` means the P4 has no sensor reading. The trailing `U=F` or `U=C` is the unit chosen on the P4's touchscreen, so the K6 can show the same one; it never changes the values. Receivers ignore trailing fields they don't know. The longest line, `ALERT TEMP=-12.34 THRESH=-10.00 U=F`, is 35 characters, which fits one minilink packet after `PIG `.
 
 | Command | Meaning | What the Mini (`blowfang/mini/pignus.c`) does |
 | --- | --- | --- |
-| `ALERT TEMP=1.20 THRESH=2.00\n` | Temperature dropped to/below threshold (or periodic re-alert) | Sends `PIG ALERT ...` on 440.850; the K6 strobes and wheeks |
-| `FAULT BME280_LOST\n` | BME280 I2C sensor disconnected / unresponsive | Sends `PIG FAULT ...` |
-| `CLEAR TEMP=3.40\n` | Alarm condition cleared (sensor healthy & above hysteresis) | Sends `PIG CLEAR ...`; the K6 chirps softly |
-| `TEST TEMP=21.50\n` | Manual "Test Alert" pressed on touchscreen | Sends `PIG TEST ...`; the K6 wheeks once |
+| `ALERT TEMP=1.20 THRESH=2.00 U=F\n` | Temperature dropped to/below threshold (or periodic re-alert) | Sends `PIG ALERT ...` on 440.850; the K6 shows TOO COLD with the temperature, and strobes and wheeks until `*` is held 3 s and then `#` is held 3 s |
+| `FAULT BME280_LOST\n` | BME280 I2C sensor disconnected / unresponsive | Sends `PIG FAULT ...`; the K6 rings until `*` then `#` are held 3 s each |
+| `CLEAR TEMP=3.40 U=F\n` | Alarm condition cleared (sensor healthy & above hysteresis) | Sends `PIG CLEAR ...`; the K6 chirps once |
+| `TEST TEMP=21.50 U=F\n` | Manual "Test Alert" pressed on touchscreen | Sends `PIG TEST ...`; the K6 shows TEST with the temperature and rings until `*` then `#` are held 3 s each |
+| `HB TEMP=21.50 U=F\n` | Heartbeat: every 60 s while the link is up, and once right after NUS discovery | Nothing on air. Any line from the P4 resets the Mini's 2-minute watchdog; after 120 s of silence it sends `PIG LOST BT` (and every 15 min while the outage lasts), which the K6 rings until `*` then `#` are held 3 s each; `PIG LINK OK` once the P4 is back, which the K6 chirps once |
 
 ## Replies from the Mini (NUS TX notifications)
 

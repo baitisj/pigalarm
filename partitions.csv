@@ -1,5 +1,8 @@
 # Name,   Type, SubType, Offset,  Size, Flags
-nvs,      data, nvs,     0x9000,  0x6000,
+# nvs sits after the app, past the end of the merged image the bench runner writes at 0x0,
+# so a firmware update keeps the saved settings (threshold, units, brightness, screen saver).
+# Before the app it was inside that image's 0xFF fill, and every flash erased it.
 phy_init, data, phy,     0xf000,  0x1000,
-factory,  app,  factory, ,        8M,
+factory,  app,  factory, 0x10000, 8M,
+nvs,      data, nvs,     ,        0x6000,
 storage,  data, spiffs,  ,        7M,
