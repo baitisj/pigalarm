@@ -7,9 +7,13 @@ name: radio relay
 
 on:
   push:
-    paths: ["blowfang/**", ".github/workflows/radio-relay.yml"]
+    paths:
+      - "blowfang/**"
+      - ".github/workflows/radio-relay.yml"
   pull_request:
-    paths: ["blowfang/**", ".github/workflows/radio-relay.yml"]
+    paths:
+      - "blowfang/**"
+      - ".github/workflows/radio-relay.yml"
 
 env:
   BLOWFANG_COMMIT: 1c20fb2f4e5a2e5222b325dc350c0824ba5bf17a
@@ -29,7 +33,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Python packages (scipy: afsk_check.py's voice band)
+      - name: "Python packages (scipy: afsk_check.py's voice band)"
         run: |
           pip install \
             numpy \
