@@ -12,6 +12,10 @@
  *   - a busy channel holds the over and ends it "TX ERR q=.. r=-2" after 15 s; a refused key-up
  *     gives r=-3.
  *
+ * Built again with -D PIG_SELF=2 -D PIG_PA=104 (the bench's transmitter test, no P4): with nobody
+ * connected, the module sends its own TEST and then ALERT line, one over each, in order, at pa 104,
+ * and no more.
+ *
  * Build & run (blowfang checked out beside pigalarm, or give its path):
  *   B=../blowfang/radios/uv5rmini/mod
  *   gcc -std=c11 -Wall -Werror -D_DEFAULT_SOURCE -D NUS_HOST -D MM_NEED_LEVEL=5 -I blowfang -I $B \
@@ -199,6 +203,18 @@ int main(void) {
 
   host_poll(now_ms_v);                                     /* starts: advertises, bt_app_start */
   check(tuned_hz == ML_HZ && regs[0x58] == ML_REG58 && regs[0x72] == 0x3065, "listens on 440.850, PHY D at 1200 baud");
+#if PIG_SELF
+  run_ms(4000);
+  check(tx_on_calls == 0, "self: nothing before PIG_SELF_FIRST_MS");
+  run_ms(60000);
+  check(tx_on_calls == PIG_SELF && last_pa == PIG_PA, "self: one over for each of its own lines, at PIG_PA");
+  check(n_pkts == 2 * PIG_SELF && opened_is(0, ML_DATA, 1, "PIG TEST TEMP=21.50") &&
+            opened_is(2, ML_DATA, 2, "PIG ALERT TEMP=1.20 THRESH=2.00"),
+        "self: TEST then ALERT, each packet twice, seq 1 and 2");
+  check(!keyed && !keyed_bad_writes && !keyed_rate_bad, "self: keyed down, only modem and tone registers, 1200 baud");
+  printf("\n%s (%d failures)\n", fails ? "FAIL" : "PASS", fails);
+  return fails != 0;
+#endif
   {
     const u8 conn_evt[] = {0x3E, 19, 0x01, 0x00, 0x40, 0x00, 0x01, 0x00, 1, 2, 3, 4, 5, 6, 24, 0, 0, 0, 0x48, 0, 0};
     const u8 cccd_on[] = {0x12, 6, 0, 1, 0};
