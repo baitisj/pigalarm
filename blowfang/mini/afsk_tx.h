@@ -25,7 +25,12 @@
  * a second) is sent in one go: each bit waits by delay_us for what is left of its 833.3 us after
  * the register writes (both timed against the ticks during the lead), and every 12 bits (10 ms,
  * 100 ticks exactly) the bits wait for the tick count, so the clock never drifts more than a
- * block's error. What runs beside it (Bluetooth) waits that half second.
+ * block's error. What runs beside it waits that half second: with AFSK_CLI (the default) the
+ * CPU's interrupts are held off for the packet too, since the Bluetooth controller's (about 34 a
+ * second with the P4 linked, job pigafsk-1) land inside bits and move their edges: that run's 32
+ * packets all came to the K6 with a bad FCS. The link's supervision timeout outlasts a packet
+ * (0.7 s); the ticks and delay_us run off a timer, not an interrupt (the image itself runs with
+ * interrupts off).
  *
  * The caller (pignus.c -D PIG_AFSK=1): afsk_tx_begin, then afsk_tx_step about every ms until it
  * gives 0, the result in x->r as link.h's (0 sent, -2 the channel stayed busy, -3 refused).
@@ -61,6 +66,22 @@
 #endif
 #ifndef AFSK_CTCSS_51
 #define AFSK_CTCSS_51 0x904Au           /* REG_51: CxCSS transmit on, CTCSS, its gain */
+#endif
+#ifndef AFSK_CLI
+#define AFSK_CLI 1                      /* 1: interrupts held off while a packet goes out */
+#endif
+#if AFSK_CLI && !defined(NUS_HOST)
+static inline uint32_t afsk_icfg(void) {
+  uint32_t v;
+  __asm__ volatile("%0 = icfg" : "=r"(v));
+  return v;
+}
+static inline void afsk_icfg_set(uint32_t v) { __asm__ volatile("csync\n\ticfg = %0\n\tcsync" :: "r"(v) : "memory"); }
+#define AFSK_HOLD(v) do { (v) = afsk_icfg(); __asm__ volatile("cli" ::: "memory"); } while (0)
+#define AFSK_LET(v) afsk_icfg_set(v)
+#else
+#define AFSK_HOLD(v) ((v) = 0)
+#define AFSK_LET(v) ((void)(v))
 #endif
 #define AFSK_W_MARK 12389u              /* 1200 Hz x 10.32444 */
 #define AFSK_W_SPACE 22714u             /* 2200 Hz */
@@ -170,7 +191,9 @@ static inline void afsk_tx_begin(const mm_api_t *api, afsk_tx_t *x, const uint8_
    waits by delay_us after its writes (or none) to fill 833.3 us */
 static inline void afsk_time(const mm_api_t *api, afsk_tx_t *x) {
   enum { N = 48, D = 700 };
-  uint32_t t = api->ticks();
+  uint32_t ic, t;
+  AFSK_HOLD(ic);                        /* (timed as the packets run: interrupts held off) */
+  t = api->ticks();
   for (int i = 0; i < N; i++) {
     api->fd_write(0x71, AFSK_W_MARK);
     api->fd_write(0x70, 0);
@@ -180,6 +203,7 @@ static inline void afsk_time(const mm_api_t *api, afsk_tx_t *x) {
   t = api->ticks();
   for (int i = 0; i < N; i++) api->delay_us(D);
   uint32_t same = (api->ticks() - t) * 100u;
+  AFSK_LET(ic);
   /* a bit is 833.33 us; 2 us under it, so the block's wait for the ticks takes up the rest */
   x->wait_chg = D + (int32_t)(N * 833u + N / 3u - chg) / N - 2;
   x->wait_same = D + (int32_t)(N * 833u + N / 3u - same) / N - 2;
@@ -189,8 +213,10 @@ static inline void afsk_time(const mm_api_t *api, afsk_tx_t *x) {
 
 /* one packet, waited out (about half a second) */
 static inline void afsk_play(const mm_api_t *api, afsk_tx_t *x) {
-  uint32_t t0 = api->ticks();
+  uint32_t ic, t0;
   int cur = -1;
+  AFSK_HOLD(ic);
+  t0 = api->ticks();
   for (int i = 0; i < x->nbits; i++) {
     int s = (x->tone[i >> 3] >> (i & 7)) & 1;
     int chg = s != cur;
@@ -208,6 +234,7 @@ static inline void afsk_play(const mm_api_t *api, afsk_tx_t *x) {
     }
   }
   api->fd_write(0x70, 0);
+  AFSK_LET(ic);
 }
 
 static inline void afsk_quiet(const mm_api_t *api, afsk_tx_t *x) {
