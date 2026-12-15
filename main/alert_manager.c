@@ -27,6 +27,7 @@ typedef struct {
     float temp_c;
     float threshold_c;
     bool is_realert;
+    bool ble_only;          /* the link came back: resend over BLE, no new ntfy push */
 } dispatch_job_t;
 
 static SemaphoreHandle_t s_lock = NULL;
@@ -48,6 +49,16 @@ static void trend_push_locked(float temp_c)
     s_trend_head = (s_trend_head + 1) % PIGALARM_TREND_CAPACITY;
     if (s_trend_count < PIGALARM_TREND_CAPACITY) {
         s_trend_count++;
+    }
+}
+
+static void enqueue_job(const dispatch_job_t *job, TickType_t wait)
+{
+    if (!s_dispatch_q) {
+        return;
+    }
+    if (xQueueSend(s_dispatch_q, job, wait) != pdTRUE) {
+        ESP_LOGW(TAG, "Alert dispatch queue full; dropping event %d", (int)job->kind);
     }
 }
 
@@ -131,6 +142,9 @@ static void alert_dispatch_task(void *arg)
             ESP_LOGW(TAG, "BLE NUS send failed (%s)", esp_err_to_name(ble_err));
         }
 
+        if (job.ble_only) {
+            continue;
+        }
         esp_err_t ntfy_err = ntfy_client_send(ntfy_title, ntfy_body, ntfy_priority, ntfy_tags);
         if (ntfy_err != ESP_OK) {
             ESP_LOGW(TAG, "ntfy send failed (%s)", esp_err_to_name(ntfy_err));
@@ -227,6 +241,37 @@ void alert_manager_process_reading(const bme280_reading_t *reading)
     }
 
     xSemaphoreGive(s_lock);
+}
+
+void alert_manager_on_link_ready(void)
+{
+    if (!s_lock) {
+        return;
+    }
+    pigalarm_settings_t cfg;
+    app_config_get(&cfg);
+    dispatch_job_t job = {
+        .threshold_c = decic_to_c(cfg.threshold_decic),
+        .is_realert = true,
+        .ble_only = true,
+    };
+    bool send = false;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    if (!s_snap.silenced) {
+        if (s_snap.state == ALERT_STATE_LOW_TEMP) {
+            job.kind = DISPATCH_LOW_TEMP;
+            job.temp_c = s_snap.last_reading.temperature_c;
+            send = true;
+        } else if (s_snap.state == ALERT_STATE_SENSOR_FAULT) {
+            job.kind = DISPATCH_SENSOR_FAULT;
+            send = true;
+        }
+    }
+    xSemaphoreGive(s_lock);
+    if (send) {
+        ESP_LOGI(TAG, "NUS link up with an alarm active: sending it again over BLE");
+        enqueue_job(&job, 0);
+    }
 }
 
 void alert_manager_trigger_test(void)

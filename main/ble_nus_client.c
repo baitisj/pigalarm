@@ -30,6 +30,8 @@ static volatile uint16_t s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
 static volatile uint16_t s_nus_rx_val_handle = 0;
 static volatile uint8_t s_nus_rx_props = 0;
 
+static ble_nus_ready_cb_t s_ready_cb = NULL;
+
 static void ble_nus_start_scan(void);
 
 static int nus_chr_disc_cb(uint16_t conn_handle,
@@ -49,6 +51,11 @@ static int nus_chr_disc_cb(uint16_t conn_handle,
         if (s_nus_rx_val_handle == 0) {
             ESP_LOGW(TAG, "NUS RX characteristic not found on peer; disconnecting");
             ble_gap_terminate(conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+        } else {
+            ESP_LOGI(TAG, "NUS link ready");
+            if (s_ready_cb) {
+                s_ready_cb();
+            }
         }
     }
     return 0;
@@ -213,6 +220,11 @@ esp_err_t ble_nus_client_init(void)
     return ESP_OK;
 }
 
+void ble_nus_client_set_ready_cb(ble_nus_ready_cb_t cb)
+{
+    s_ready_cb = cb;
+}
+
 bool ble_nus_client_is_ready(void)
 {
     return (s_conn_handle != BLE_HS_CONN_HANDLE_NONE) && (s_nus_rx_val_handle != 0);
@@ -269,6 +281,11 @@ esp_err_t ble_nus_client_init(void)
 bool ble_nus_client_is_ready(void)
 {
     return false;
+}
+
+void ble_nus_client_set_ready_cb(ble_nus_ready_cb_t cb)
+{
+    (void)cb;
 }
 
 esp_err_t ble_nus_client_send(const char *text)

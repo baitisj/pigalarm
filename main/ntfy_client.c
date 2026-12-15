@@ -5,6 +5,7 @@
 #include "esp_crt_bundle.h"
 #include "esp_http_client.h"
 #include "esp_log.h"
+#include "esp_wifi.h"
 #include "sdkconfig.h"
 #include "wifi_manager.h"
 

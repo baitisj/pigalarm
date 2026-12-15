@@ -1,0 +1,97 @@
+# PigAlarm's own firmware (main/) for the Waveshare ESP32-P4-WIFI6-Touch-LCD-5, built with ESP-IDF
+# in Espressif's container for both silicon profiles. Each build uploads a merged image (bootloader,
+# partition table and app in one file, written at 0x0) for the bench runner's esp32.flash step.
+# Only the firmware's own files start it: the radio relay (blowfang/) has its own workflow.
+name: firmware
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "main/**"
+      - "CMakeLists.txt"
+      - "partitions.csv"
+      - "sdkconfig.defaults"
+      - "sdkconfig.defaults.*"
+      - "dependencies.lock"
+      - ".github/workflows/firmware.yml"
+  pull_request:
+    paths:
+      - "main/**"
+      - "CMakeLists.txt"
+      - "partitions.csv"
+      - "sdkconfig.defaults"
+      - "sdkconfig.defaults.*"
+      - "dependencies.lock"
+      - ".github/workflows/firmware.yml"
+  workflow_dispatch:
+
+# a newer push to the same branch cancels the older run, so an older build can never publish
+# over a newer one on firmware-images/BRANCH
+concurrency:
+  group: firmware-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    container: espressif/idf:v5.5.6
+    strategy:
+      fail-fast: false
+      matrix:
+        profile:
+          - rev3_x
+          - rev1_3
+    steps:
+      - uses: actions/checkout@v4
+      - name: build
+        shell: bash
+        run: |
+          . "$IDF_PATH/export.sh" >/dev/null
+          profile=${{ matrix.profile }}
+          b="build/$profile"
+          args=(-B "$b" -D "SDKCONFIG=$PWD/$b/sdkconfig" -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.defaults.$profile")
+          # on a failure, keep going through every file so one run shows every error
+          idf.py "${args[@]}" build || { ninja -C "$b" -k 0 2>&1 | grep -E "error:|FAILED:" | grep -v "^ccache" | head -60; exit 1; }
+          idf.py "${args[@]}" merge-bin -o pigalarm-merged.bin
+          mkdir -p out
+          cp "$b/pigalarm-merged.bin" "out/pigalarm-$profile.bin"
+          cp "$b/flasher_args.json" "out/flasher_args-$profile.json"
+          cp "$b/sdkconfig" "out/sdkconfig-$profile"
+          cd out && sha256sum * | tee SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pigalarm-${{ matrix.profile }}
+          path: out/
+
+  # The bench runner takes an image as a file pushed beside the job, and the threads that push
+  # it can't reach Actions' artifact storage, so the images also go on a branch of their own:
+  # firmware-images/BRANCH, one commit, replaced on every build (no history piles up). Not for a
+  # pull request from a fork (its token can't write).
+  publish:
+    needs: build
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: images
+          merge-multiple: true
+      - name: push firmware-images/${{ github.head_ref || github.ref_name }}
+        env:
+          REF: ${{ github.head_ref || github.ref_name }}
+          SRC: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          cd images
+          rm -f SHA256SUMS
+          sha256sum pigalarm-*.bin > SHA256SUMS
+          printf 'source commit %s\nbranch %s\nrun %s\n' "$SRC" "$REF" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" > SOURCE.txt
+          git init -q
+          git checkout -q --orphan images
+          git add .
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -q -m "PigAlarm firmware images from $SRC ($REF)"
+          git push -q -f "https://x-access-token:${{ github.token }}@github.com/$GITHUB_REPOSITORY" "HEAD:refs/heads/firmware-images/$REF"
