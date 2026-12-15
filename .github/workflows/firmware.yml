@@ -27,6 +27,12 @@ on:
       - ".github/workflows/firmware.yml"
   workflow_dispatch:
 
+# a newer push to the same branch cancels the older run, so an older build can never publish
+# over a newer one on firmware-images/BRANCH
+concurrency:
+  group: firmware-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: ubuntu-24.04
