@@ -128,11 +128,21 @@ static int pig_lost, pig_own;
 static char pig_temp[8], pig_unit[2];
 static char pig_held[BT_NUS_LINE_MAX];  /* a P4 line held back behind the Mini's own over */
 #if PIG_SELF
+#ifndef PIG_SELF_LONG
+#define PIG_SELF_LONG 0                 /* 1: lines as long as the P4's longest (35 characters) */
+#endif
 static const char *const pig_self[] = {
+#if PIG_SELF_LONG
+    "TEST TEMP=-12.34 THRESH=-10.00 U=F",
+    "ALERT TEMP=-12.34 THRESH=-10.00 U=F",
+    "CLEAR TEMP=-12.34 THRESH=-10.00 U=F",
+    "FAULT BME280_LOST TEMP=NA U=F",
+#else
     "TEST TEMP=21.50",
     "ALERT TEMP=1.20 THRESH=2.00",
     "CLEAR TEMP=3.40",
     "FAULT BME280_LOST",
+#endif
 };
 static uint32_t pig_self_n, pig_self_due;
 #endif

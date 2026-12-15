@@ -103,17 +103,44 @@ It plays through midi.c's audio path (TIM1_CH4 PWM on PA11 at 16 kHz samples, PB
 amplifier, the FD6818's AF muted while it plays), and everything is put back afterwards. To hear
 it, `blowfang/host/run_tests.sh` writes `build/wheek.wav`, sample for sample what the K6 plays.
 
-## Moving the K6 to 2 m (stage 2)
+## Moving the K6 to 2 m (stage 2): Bell 202 AFSK through the cross-band repeater
 
-`pigrx.c` listens on `PIG_HZ`. When that isn't the pager's own frequency, it tunes there for as
-long as it runs (`-D PIG_HZ=145550000u`), and the radio goes back to 440.850 when it returns.
-The Mini stays on 440.850 as the repeater's input.
+Jeff's cross-band repeater listens on 440.850 MHz for a 100 Hz CTCSS tone and repeats on 145.750
+MHz simplex at its lowest power. The K6 listens on 145.750.
 
-Before relying on it, measure one thing: 1200 baud chip FSK has to survive the repeater's FM
-audio path (its de-emphasis and pre-emphasis, the 300 Hz high-pass behind CTCSS, and the hang
-time). If it doesn't, the fallback is AFSK in the voice passband (1200/2200 Hz). The K6's IF
-softmodem (blowfang docs/k6-if-modem.md) already decodes that, so the change would stay in the
-two modules.
+The 1200 baud chip FSK does not get through the repeater's voice path: the K6 never found a
+sync (job pig2m-3). Bell 202 AFSK does, as Gemini's spec in docs/BLE_PROTOCOL.md asks:
+
+- The Mini (`blowfang/mini/afsk_tx.h`, `pignus.c -D PIG_AFSK=1`) sends an AX.25 UI frame
+  `AG7EW>PIG-q` (q is the sequence number & 15, so the K6 drops repeats). The info field is the
+  `PIG ...` line. The tones come from the BK4829's tone generator, 1200 and 2200 Hz, under the
+  100 Hz CTCSS. Each over has 0.6 s of CTCSS alone, then the packet three times (40 opening
+  flags), then AG7EW in Morse.
+- Each bit's edge is timed by the image's timer 2 (46,875 Hz, read directly; a bit is 39.0625
+  counts), not by `delay_us`. While keyed, `delay_us` polls the image, which stalled about 0.4
+  ms every 100 ms. Every packet then gained or lost a bit about every 120 bits, and no
+  receiver read one (jobs pigafsk-1 to -10). The Pluto captures were read back bit by bit to
+  find this (blowfang `tools/bench_afsk.py`, the runner's `afsk` decode step).
+- The Mini's transmitter squeezes the tone generator: gains 0x06 to 0x40 all came out at 2 to
+  4 kHz deviation, with the 2200 Hz tone some 4 dB over the 1200 Hz at one gain. Gains 0x18 /
+  0x24 measured 2.9 / 4.0 kHz plus 0.9 kHz of CTCSS.
+- The K6 (`pigrx.c -D PIG_AFSK=1`, `blowfang/k6/afskrx.h`) listens on 145.750 with blowfang's
+  APRS receiver (aprsclk's FSK_PLAIN sampler), its gain frozen at REG_13 0x3FF. With the AGC on,
+  it read 2 to 35 % of the Pluto's packets through the repeater; frozen, it read 19 of 24.
+
+Bench results through the repeater (2026-12-15):
+
+| Job | Path | Result |
+| --- | --- | --- |
+| pigk6afsk-2 | Pluto AFSK → repeater → K6 pigrx | rang ALERT, CLEAR, ALERT (3 of 3) |
+| pigafsk-12 | Mini (timer-timed bits) → repeater → K6 APRS receiver | 18 of 32 packets read |
+| pigafsk-13 | Mini, 2 copies an over → repeater → K6 pigrx | 4 of 8 alerts rang |
+| pigafsk-15 | Mini, 3 copies an over → repeater → K6 pigrx | 7 of 8 alerts rang |
+| pigafsk-p4-1 | P4 → Bluetooth → Mini → repeater → K6 pigrx | the P4's ALERT sent; all 3 copies failed the FCS |
+| pigafsk-16 | the P4 linked, its ALERT and 8 of the Mini's own 35-character lines → repeater → K6 pigrx | 9 of 9 rang, the P4's ALERT first |
+
+The K6 read about half the single copies (bad FCS on the rest), so an over carries three.
+Jeff's P4 also sends ALERT again every re-alert interval while it stays cold.
 
 ## Testing
 
@@ -129,6 +156,13 @@ same thing (`.github/workflows/radio-relay.yml`) against a pinned blowfang commi
    written while keyed, `TX OK` back to the P4, other lines refused, overs in order, a busy
    channel (`r=-2`) and a refused key-up (`r=-3`), heartbeats kept off the air, `PIG LOST BT` after
    120 s of silence and again 15 minutes on, and `PIG LINK OK` before the P4's next line.
+   The same module built `-D PIG_AFSK=1` (`host/afsk_host.c`) gets its register log turned into
+   audio by `host/afsk_check.py`, each tone generator with its own phase. That audio has to
+   decode with blowfang's `modem/aprs.py` as three good frames per over flat, and at least once
+   through a 300-3000 Hz band. The check also wants every tone change within 60 us of the bit
+   grid, the CTCSS before the first tone, and the CTCSS registers put back.
+   `host/afskrx_host.c` and `host/afskrx_check.py` run the K6's receiver (`k6/afskrx.h`)
+   against a model of the chip's FIFO, at three clock rates.
 4. `tests/test_k6_pigrx.py`: the K6 module on blowfang's emulated Cortex-M0 with its FSK modem
    and TIM1 models, and a keypad matrix. It checks that an alarm rings past `PIG_SECONDS` until *
    then # are held, that wrong presses don't silence it, the big letters on the screen
