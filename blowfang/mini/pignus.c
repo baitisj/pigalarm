@@ -275,6 +275,19 @@ static void pig_over_done(void) {
   p = pig_hex2(mm_put(t, "pig tx q="), pig_q);
   mm_int(mm_put(p, " r="), r);
   say_fast(t);
+#if PIG_AFSK
+  {
+    /* the bit clock as timed: delay_us after a change of tone and without (thirds of a us), the ticks' step,
+       a packet's bits and ms (0.8333 ms a bit) */
+    char u[64], *q = mm_int(mm_put(u, "pig afsk w3="), pig_x.wait_chg);   /* (thirds of a us) */
+    q = mm_int(mm_put(q, "/"), pig_x.wait_same);
+    q = mm_int(mm_put(q, " tk="), pig_x.tick_step);
+    q = mm_int(mm_put(q, " bits="), pig_x.nbits);
+    q = mm_int(mm_put(q, " ms="), pig_x.pkt_ms);
+    *q = 0;
+    say_fast(u);
+  }
+#endif
 }
 
 /* a packet heard on the link: to the P4 as text */
@@ -355,6 +368,7 @@ int bt_app_poll(uint32_t now) {
       afsk_ssid = k + 1;
     }
 #endif
+    afsk_dest_ssid = (int)(pig_q & 15u);
     afsk_tx_begin(api, &pig_x, d, n, PIG_PA);
 #else
     link_tx_begin(api, &pig_x, ML_DATA, pig_q, d, n, PIG_PA);

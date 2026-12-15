@@ -20,6 +20,11 @@
  * repeater's audio path loses some of the highs (pig2m-8: packets pre-emphasised by the sender
  * read 11 of 12, flat ones 4 to 8), so the 2200 Hz tone goes out louder than the 1200 Hz one:
  * AFSK_GAIN_MARK and AFSK_GAIN_SPACE (afsk_gain_mark / afsk_gain_space at run time, for a sweep).
+ * The bench measured a change's two writes at about 590 us of the 833 us bit (pigafsk-3, "w3=738":
+ * 246 us left to wait). Tone 2 for the space would make a change one write, but the two
+ * generators' phases run apart, so every change would jump the phase: blowfang's APRS decoder
+ * read 1 of 4 such packets in the host model, against 4 of 4 for one generator (whose phase
+ * runs on, or even restarts at 0, at each change).
  *
  * The bit clock: the module API has the timer's 100 us ticks and delay_us. A packet (about half
  * a second) is sent in one go: each bit waits by delay_us for what is left of its 833.3 us after
@@ -93,6 +98,7 @@ static inline void afsk_icfg_set(uint32_t v) { __asm__ volatile("csync\n\ticfg =
 
 static uint16_t afsk_gain_mark = AFSK_GAIN_MARK, afsk_gain_space = AFSK_GAIN_SPACE;
 static int afsk_ssid = AFSK_SSID;
+static int afsk_dest_ssid;            /* PIG-<n>: the caller's sequence & 15, so a receiver drops repeats */
 
 enum { AT_IDLE, AT_CLEAR, AT_LEAD, AT_PKT, AT_GAP, AT_ID_LEAD, AT_ID };
 
@@ -102,7 +108,8 @@ typedef struct {
   uint32_t t0, t, clear, pa, dur;
   int st, copy, letter, left, on, r;
   uint16_t r51, r07;                    /* put back at the over's end */
-  int32_t wait_chg, wait_same;          /* us for delay_us: a bit with the tone changed, without */
+  int32_t wait_chg, wait_same;          /* delay_us in thirds of a us: a bit with the tone changed, without */
+  uint16_t tick_step, pkt_ms;           /* the ticks' smallest step seen; the last packet's ms */
   uint16_t bat_idle, bat_tx;
 } afsk_tx_t;
 
@@ -127,7 +134,7 @@ static inline uint8_t *afsk_addr(uint8_t *p, const char *call, int ssid, int las
 
 /* the UI frame with its FCS into f: its length */
 static inline int afsk_frame(uint8_t *f, const uint8_t *data, int n, int ssid) {
-  uint8_t *p = afsk_addr(f, "PIG", 0, 0);
+  uint8_t *p = afsk_addr(f, "PIG", afsk_dest_ssid, 0);
   p = afsk_addr(p, "AG7EW", ssid, 1);
   *p++ = 0x03;
   *p++ = 0xF0;
@@ -187,33 +194,51 @@ static inline void afsk_tx_begin(const mm_api_t *api, afsk_tx_t *x, const uint8_
   x->bat_idle = x->bat_tx = 0;
 }
 
-/* the writes' and delay_us's own time against the ticks (100 us), the tone off: what a bit
-   waits by delay_us after its writes (or none) to fill 833.3 us */
+/* the writes' and delay_us's own time, the tone off: what a bit waits by delay_us after its
+   writes (or none) to fill 833.3 us, timed over AFSK_CAL_N bits each way (0.2 s): by the ticks
+   when they are seen to step by one (the 100 us the API says: within 0.05 %), else by the ms
+   clock (0.5 %). The bench's first two runs timed 48 bits by the ticks and kept the bits on the
+   ticks every 12, and the K6 read none of 64 packets (pigafsk-1, -2); x->tick_step says what the
+   ticks did (the smallest step seen). */
+#ifndef AFSK_CAL_N
+#define AFSK_CAL_N 240
+#endif
+#ifndef AFSK_TICKSYNC
+#define AFSK_TICKSYNC 0                 /* 1: every 12 bits wait for the ticks (100 per 10 ms) */
+#endif
 static inline void afsk_time(const mm_api_t *api, afsk_tx_t *x) {
-  enum { N = 48, D = 700 };
-  uint32_t ic, t;
+  enum { N = AFSK_CAL_N, D = 700 };
+  uint32_t ic, t, chg, same, k0, k1;
   AFSK_HOLD(ic);                        /* (timed as the packets run: interrupts held off) */
-  t = api->ticks();
-  for (int i = 0; i < N; i++) {
+  x->tick_step = 0xFFFF;
+  for (k0 = api->ticks(), t = 0; t < 200; t++) {
+    api->delay_us(10);
+    k1 = api->ticks();
+    if (k1 != k0 && k1 - k0 < x->tick_step) x->tick_step = (uint16_t)(k1 - k0);
+    k0 = k1;
+  }
+  /* by the ticks when they step by one (0.05 %), else by the ms clock */
+  t = api->ms(), k0 = api->ticks();
+  for (int i = 0; i < N; i++) {                  /* the writes of a change of tone, the tone off */
     api->fd_write(0x71, AFSK_W_MARK);
     api->fd_write(0x70, 0);
     api->delay_us(D);
   }
-  uint32_t chg = (api->ticks() - t) * 100u;     /* us for N bits with writes */
-  t = api->ticks();
+  chg = x->tick_step == 1 ? (api->ticks() - k0) * 100u : (api->ms() - t) * 1000u;   /* us, N bits with writes */
+  t = api->ms(), k0 = api->ticks();
   for (int i = 0; i < N; i++) api->delay_us(D);
-  uint32_t same = (api->ticks() - t) * 100u;
+  same = x->tick_step == 1 ? (api->ticks() - k0) * 100u : (api->ms() - t) * 1000u;
   AFSK_LET(ic);
-  /* a bit is 833.33 us; 2 us under it, so the block's wait for the ticks takes up the rest */
-  x->wait_chg = D + (int32_t)(N * 833u + N / 3u - chg) / N - 2;
-  x->wait_same = D + (int32_t)(N * 833u + N / 3u - same) / N - 2;
+  /* in thirds of a us: a bit is 2500 of them exactly */
+  x->wait_chg = 3 * D + (int32_t)(N * 2500u - 3u * chg) / N;
+  x->wait_same = 3 * D + (int32_t)(N * 2500u - 3u * same) / N;
   if (x->wait_chg < 0) x->wait_chg = 0;
   if (x->wait_same < 0) x->wait_same = 0;
 }
 
 /* one packet, waited out (about half a second) */
 static inline void afsk_play(const mm_api_t *api, afsk_tx_t *x) {
-  uint32_t ic, t0;
+  uint32_t ic, t0, acc = 0, d;
   int cur = -1;
   AFSK_HOLD(ic);
   t0 = api->ticks();
@@ -225,12 +250,15 @@ static inline void afsk_play(const mm_api_t *api, afsk_tx_t *x) {
       api->fd_write(0x70, (uint16_t)(0x8000u | (uint32_t)(s ? afsk_gain_space : afsk_gain_mark) << 8));
       cur = s;
     }
-    if ((i + 1) % 12 == 0) {            /* 12 bits are 100 ticks: wait for the count */
+    acc += (uint32_t)(chg ? x->wait_chg : x->wait_same);     /* (the thirds carried on) */
+    d = acc / 3u;
+    acc -= d * 3u;
+    if (AFSK_TICKSYNC && (i + 1) % 12 == 0) {   /* 12 bits are 100 ticks: wait for the count */
       uint32_t due = t0 + (uint32_t)(i + 1) / 12u * 100u;
-      api->delay_us((uint32_t)(chg ? x->wait_chg : x->wait_same) - 40u);
+      api->delay_us(d > 40u ? d - 40u : 0u);
       while ((int32_t)(api->ticks() - due) < 0) {}
     } else {
-      api->delay_us((uint32_t)(chg ? x->wait_chg : x->wait_same));
+      api->delay_us(d);
     }
   }
   api->fd_write(0x70, 0);
@@ -301,6 +329,7 @@ static inline int afsk_tx_step(const mm_api_t *api, link_t *l, afsk_tx_t *x) {
     case AT_PKT:
       afsk_play(api, x);
       x->t = api->ms();
+      x->pkt_ms = (uint16_t)(x->t - now);
       x->st = AT_GAP;
       return 1;
     case AT_GAP:

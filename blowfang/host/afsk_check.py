@@ -6,8 +6,8 @@ This makes the modulating audio at 48 kHz: tone 1 from REG_71's word (f x 10.324
 gain (bits 14:8, on with bit 15), phase continuous, and the CTCSS tone (REG_07, on with REG_51
 bit 15). It checks:
   - each over decodes with blowfang's APRS decoder (modem/aprs.py decode_any) as two good frames
-    "AG7EW>PIG:PIG TEST TEMP=21.50", then "...PIG ALERT TEMP=1.20 THRESH=2.00", flat and through
-    a 300-3000 Hz voice band (a repeater's audio, with the CTCSS taken out);
+    "AG7EW>PIG-1:PIG TEST TEMP=21.50", then "AG7EW>PIG-2:PIG ALERT TEMP=1.20 THRESH=2.00"
+    (PIG-<sequence>), flat and through a 300-3000 Hz voice band (a repeater's audio, with the CTCSS taken out);
   - the bit clock: every change of tone within 60 us of an 833.3 us grid from the packet's start;
   - the CTCSS on 100.0 Hz from before the first data tone to the end of the Morse;
   - the space tone louder than the mark (the repeater loses highs).
@@ -45,42 +45,45 @@ def main(bf, log):
         elif cur is not None:
             cur[1].append((t, int(r, 16), v))
     check(len(overs) == 2, f"two overs in the log ({len(overs)})")
-    want = ["AG7EW>PIG:PIG TEST TEMP=21.50", "AG7EW>PIG:PIG ALERT TEMP=1.20 THRESH=2.00"]
+    want = [
+        "AG7EW>PIG-1:PIG TEST TEMP=21.50",
+        "AG7EW>PIG-2:PIG ALERT TEMP=1.20 THRESH=2.00",
+    ]
     for k, (t0, t1, w) in enumerate(overs):
         n = int((t1 - t0) * FS / 1e6) + 1
         ct = np.zeros(n)
-        reg = {0x70: 0, 0x71: 0, 0x51: 0, 0x07: 0}
-        marks = []
+        reg = {0x70: 0, 0x71: 0, 0x72: 0, 0x51: 0, 0x07: 0}
+        marks = []                       # (time, the tone's word) at each change of the tone sent
+        sent = 0
         for i, (t, r, v) in enumerate(w + [(t1, -1, 0)]):
             a = int((t - t0) * FS / 1e6)
             nxt = int((w[i + 1][0] - t0) * FS / 1e6) if i + 1 < len(w) else n
             if r >= 0:
                 reg[r] = v
-                if r == 0x71 and reg[0x70] & 0x8000:
-                    marks.append((t, v))
+                now = reg[0x71] if reg[0x70] & 0x8000 else reg[0x72] if reg[0x70] & 0x80 else 0
+                if now and sent and now != sent:
+                    marks.append((t, now))
+                sent = now
             if reg[0x51] & 0x8000 and reg[0x07]:
                 ct[a:nxt] = 1.0
-        # the tone's frequency per sample -> phase -> the audio (gain as amplitude)
-        f = np.zeros(n)
-        g = np.zeros(n)
-        cur_f = cur_g = 0.0
-        reg = {0x70: 0, 0x71: 0}
-        j = 0
+        # each tone generator's frequency per sample -> its own phase (each runs on whether it
+        # is heard or not) -> the audio, a generator heard while its REG_70 bit is on
+        f1, f2, g1, g2 = (np.zeros(n) for _ in range(4))
+        reg = {0x70: 0, 0x71: 0, 0x72: 0}
         idx = [int((t - t0) * FS / 1e6) for t, _, _ in w]
         for i in range(len(w)):
             t, r, v = w[i]
             if r in reg:
                 reg[r] = v
-            cur_f = reg[0x71] / 10.32444
-            cur_g = ((reg[0x70] >> 8) & 0x7F) if reg[0x70] & 0x8000 else 0.0
             a = idx[i]
             b = idx[i + 1] if i + 1 < len(w) else n
-            f[a:b] = cur_f
-            g[a:b] = cur_g
-        ph = 2 * np.pi * np.cumsum(f) / FS
+            f1[a:b] = reg[0x71] / 10.32444
+            f2[a:b] = reg[0x72] / 10.32444
+            g1[a:b] = reg[0x70] >> 15 & 1
+            g2[a:b] = reg[0x70] >> 7 & 1
         # the tones at one level here: the space's boost (checked below) is for the repeater's
         # loss of highs, which this plain decoder does not model
-        x = (g > 0) * np.sin(ph)
+        x = g1 * np.sin(2 * np.pi * np.cumsum(f1) / FS) + g2 * np.sin(2 * np.pi * np.cumsum(f2) / FS)
         x += 0.15 * ct * np.sin(2 * np.pi * 100.0 * np.arange(n) / FS)
         # (a receiver takes the CTCSS out; aprs.decode_any tries de-emphasis too, which levels the
         # space tone's boost for its plain decoder)
@@ -100,17 +103,21 @@ def main(bf, log):
             d = (t - start) / (1e6 / 1200)
             worst = max(worst, abs(d - round(d)) * (1e6 / 1200))
         check(worst <= 60, f"over {k + 1}: tone changes within 60 us of the bit grid (worst {worst:.0f} us)")
-        first_tone = next(t for t, r, v in w if r == 0x70 and v & 0x8000)
+        first_tone = next(t for t, r, v in w if r == 0x70 and v & 0x8080)
         on07 = [v for t, r, v in w if r == 0x07]
         on51 = [(t, v) for t, r, v in w if r == 0x51]
         check(on07 and on07[0] == 2065 and on51 and on51[0][1] == 0x904A and on51[0][0] < first_tone,
               f"over {k + 1}: CTCSS 100.0 Hz (REG_07 2065, REG_51 904A) before the first tone")
-        pair, w71 = {}, 0
+        pair, w71, w72 = {}, 0, 0
         for t, r, v in w:
             if r == 0x71:
                 w71 = v
+            elif r == 0x72:
+                w72 = v
             elif r == 0x70 and v & 0x8000 and w71 in (12389, 22714):
                 pair[w71] = v >> 8 & 0x7F
+            elif r == 0x70 and v & 0x80 and w72 in (12389, 22714):
+                pair[w72] = v & 0x7F
         check(len(pair) == 2 and pair[22714] > pair[12389],
               f"over {k + 1}: the 2200 Hz tone louder than the 1200 Hz (gains {pair.get(22714)}, {pair.get(12389)})")
     print(f"\n{'FAIL' if fails else 'PASS'} ({fails} failures)")

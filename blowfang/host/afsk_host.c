@@ -70,7 +70,7 @@ static int fd_write(uint8_t r, uint16_t v) {
     if (!((r >= 0x58 && r <= 0x5F) || r == 0x70 || r == 0x71 || r == 0x72 || r == 0x02 || r == 0x3F ||
           r == 0x51 || r == 0x07))
       bad_writes++;
-    if (r == 0x70 && (v & 0x8000u) && regs[0x51] != 0x904A) ctcss_late++;
+    if (r == 0x70 && (v & 0x8080u) && regs[0x51] != 0x904A) ctcss_late++;
     fprintf(logf, "%llu %02x %04x\n", (unsigned long long)t_us, r, v);
   }
   regs[r] = v;
