@@ -107,12 +107,30 @@ same thing (`.github/workflows/radio-relay.yml`) against a pinned blowfang commi
 5. With `PI32V2_BIN` set, the Mini module is built by blowfang's `mini_mod.py` with the pinned
    pi32v2-llvm, which also runs its check for the compiler's known faults.
 
-### On the bench (not done yet)
+### On the bench (2026-12-15)
 
-1. K6 alone: run `pigrx` on the K6, run the Pluto as the link's far end
-   at 1200 baud (`python3 tools/pluto_bench.py tnc --kiss-port 8130 --cmd-port 8330 --baud 1200`), then
-   `python3 tools/pig_kiss.py ALERT TEMP=1.20 THRESH=2.00`.
-2. Mini alone: run `pignus` on the Mini (image 8 or later) and `linkrx` or `minilink` on the
-   other radio, and write `ALERT TEMP=1.20 THRESH=2.00` to the Mini's NUS from a phone (nRF
-   Connect) or hamlet.
-3. The whole chain: the P4's Test Alert button.
+All through hamlet's bench runner (jobs and results on blowfang's `claude/bench-jobs` branch), with
+nobody's hands, on 440.850, AG7EW in Morse on every over. The Mini's module goes over its cable as a
+RAM module (`mini.system` `"ask": "mod"`, signed on hamlet; about 50 s of upload); nothing was
+flashed. Hamlet's own Bluetooth adapter plays the P4 (`ble.kiss --service nus`, blowfang PR 521: it
+writes the lines in 20-byte pieces as the P4 does and waits for `TX OK q=nn`). The Pluto reads the
+link with `pluto_bench.py tnc --baud 1200 --heard run:heard.jsonl`. The cable was in on both radios
+throughout, so the K6's ring is judged by its `pig ring` lines (the K6 thread heard the wheek with
+the cable out).
+
+| Stage | Job | Result |
+| --- | --- | --- |
+| A0: the Mini's transmitter alone (`-D PIG_SELF=2`, power step 104) to the Pluto | pignus-a0-3 | **works.** TEST and ALERT, one over each; the Pluto read `PIG TEST TEMP=21.50` and `PIG ALERT TEMP=1.20 THRESH=2.00`, each packet twice, none bad; 1200 baud measured; data deviation 2.3 kHz (half under) / 2.8 kHz (95 %), 99 % of the power in 7.2 kHz; carrier +384 to +403 Hz |
+| A1: hamlet as the P4 over NUS, the Mini relays (power step 104), the Pluto reads | pignus-a1-2 | **works.** Two ALERT lines written, `TX q=..` and `TX OK q=..` back for each, one Bluetooth link, no drops; the Pluto read both, none bad, about 6 s from the write; carrier +350 Hz |
+| B: the same into the K6 (`pigrx`), the Mini at power step 0 | pignus-b-1 | **no.** The Mini sent both overs and said `TX OK`, the K6 found both syncs but both packets failed their check (`bad=02`): power step 0 doesn't reach the K6 in its new bench slot |
+| B: the same, the Mini at power step 104 | pignus-b-2 | **works.** The K6 read both (`pig rx ALERT q=01 r=-19`, `q=02 r=-20`) and rang ALERT twice, `pig end rx=02 rings=02 bad=00`, 6 s from each NUS write to the ring |
+
+The Pluto on its stub does not hear a Mini at power step 0 (blowfang docs/uv5rmini-characteristics.md),
+so the Pluto stages used 104, the lowest step it hears. `PIG_PA` stays 0 by default; build with
+`-D PIG_PA=104u` for anything past arm's length.
+
+Bench builds: `-D PIG_SELF=n` (the module gives itself n test lines, no Bluetooth needed) and
+`-D NUS_SECONDS=n` (the run ends by itself) are for jobs only.
+
+Still to do: the P4 itself as the NUS central (it runs its stock OS for now, not `main/`), and its
+Test Alert button as the go of an armed run.
