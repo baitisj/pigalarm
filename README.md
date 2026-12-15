@@ -34,6 +34,8 @@ The sensor's four wires go on four pins in a row, so one 4-pin connector fits (d
 | `SDA` | 24 | `GPIO31` (`CONFIG_PIGALARM_BME280_SDA_GPIO`) |
 | `SDO` | (on the breakout) to `GND` or `3V3` | `0x76` (GND) or `0x77` (3V3) |
 
+The bus runs at 10 kHz (`CONFIG_PIGALARM_BME280_I2C_HZ`) so long sensor wires work, with three tries and a 1 s timeout per transfer.
+
 Pin numbers are from the header pinout in [Waveshare's wiki](https://docs.waveshare.com/ESP32-P4-WIFI6-Touch-LCD-5). The top row's silkscreen reads `3V3 SDA SCL 2 ...` from the left (even pins, pin 2 at the left; pin 1 = `5V` is at the lower left), and further along it reads `3V3 29 30 31 GND` (pins 18 to 26). The sensor plugs into the first four of those, so its ground comes from GPIO29; a BME280 draws about 1 mA, well within a GPIO's drive. To use the real `GND` (pin 26) instead, run a separate wire there and set `CONFIG_PIGALARM_BME280_GND_GPIO` to -1. GPIO29-31 aren't strapping pins and the Waveshare BSP doesn't use them. GPIO20 isn't broken out on this board.
 
 The header's own `SDA`/`SCL` pins (4 and 6) are GPIO7/GPIO8, the onboard bus shared with the GT911 touch controller and the ES8311/ES7210 audio chips. PigAlarm keeps the sensor off that bus on purpose, so a bad sensor cable can't freeze the touchscreen.

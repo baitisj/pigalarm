@@ -55,6 +55,14 @@ menu "PigAlarm Configuration"
             help
                 GPIO pin on the 40-pin header for BME280 SCL. Default GPIO30 = header pin 22.
 
+        config PIGALARM_BME280_I2C_HZ
+            int "BME280 I2C clock (Hz)"
+            default 10000
+            range 1000 400000
+            help
+                Kept slow for long sensor wires: 10 kHz gives slow edges time to settle (the BME280
+                has no minimum clock). A full poll still takes under 50 ms at this speed.
+
         config PIGALARM_BME280_PWR_GPIO
             int "GPIO driven high as the BME280's VCC (-1 = none, VCC on a 3V3 pin)"
             default -1
