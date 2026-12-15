@@ -21,6 +21,14 @@
  * stays off the air. Lines that come in while an over is going wait in nusimg.c's queue (8) and
  * go out one over each, in order.
  *
+ * The heartbeat (Jeff, 2026-12-15: "If the Mini doesn't hear the P4 for more than two minutes, the
+ * PigAlarm should go off on the K6 with the condition, BT LINK LOST!"): the P4 writes
+ * "HB TEMP=21.50 U=F" every minute while linked, which stays off the air and gets no answer. Any
+ * line from the P4 restarts a PIG_WATCH_MS (2 minute) watchdog, which also runs from the module's
+ * start. When it runs out, the Mini sends "PIG LOST BT" (with the last TEMP and U the P4 sent,
+ * when it sent any), and again every PIG_LOST_EVERY_MS (15 minutes) while the P4 stays silent.
+ * The first line from the P4 after that sends "PIG LINK OK" once, ahead of that line's own over.
+ *
  * Back to the P4 over NUS TX (notifications), one line each:
  *   TX q=01 PIG ALERT TEMP=1.20 THRESH=2.00     an over begins (q: the packet's sequence number)
  *   TX OK q=01                                  it went out
@@ -28,7 +36,8 @@
  *                                               refused to key (battery, band), -4 stopped
  *   RX D q=05 K6 SAYS HI                        a link packet heard on 440.850 (data as text)
  *   ERR NOT RELAYED                             a line that is not a PigAlarm alert
- * And on the cable: "pig start", "pig tx q=01 r=0", "pig rx D q=05 n=0a", "pig end tx=.. rx=..".
+ * And on the cable: "pig start", "pig tx q=01 r=0", "pig rx D q=05 n=0a", "pig hb", "pig lost ms=120001",
+ * "pig link ok", "pig end tx=.. rx=.. lost=..".
  *
  * Build (inside blowfang/radios/uv5rmini, with this file, nusimg.c, bt_nus.h and pigmsg.h copied
  * to mod/; pigalarm's blowfang/install.sh does it):
@@ -76,11 +85,25 @@
 #define PIG_SELF_EVERY_MS 10000u
 #endif
 
+/* the heartbeat's watchdog (see above); the bench shortens it with -D */
+#ifndef PIG_WATCH_MS
+#define PIG_WATCH_MS 120000u
+#endif
+#ifndef PIG_LOST_EVERY_MS
+#define PIG_LOST_EVERY_MS 900000u
+#endif
+
 static link_t pig_l;
 static link_tx_t pig_x;
 static int pig_busy, pig_kind_last;
 static uint8_t pig_seq, pig_q;
 static uint32_t pig_n_tx, pig_n_err, pig_n_rx, pig_n_skip, pig_show_t;
+/* the watchdog: when the P4 was last heard, whether it is lost, when the next LOST goes, an over
+   of the Mini's own waiting (PIG_LOST or PIG_LINK), and the P4's last TEMP and U values */
+static uint32_t pig_heard_t, pig_lost_due, pig_n_lost;
+static int pig_lost, pig_own;
+static char pig_temp[8], pig_unit[2];
+static char pig_held[BT_NUS_LINE_MAX];  /* a P4 line held back behind the Mini's own over */
 #if PIG_SELF
 static const char *const pig_self[] = {
     "TEST TEMP=21.50",
@@ -91,9 +114,68 @@ static const char *const pig_self[] = {
 static uint32_t pig_self_n, pig_self_due;
 #endif
 
+/* any line from the P4: the watchdog starts again; after a LOST, a LINK OK goes first. Keeps the
+   line's TEMP and U for the next LOST. */
+static void pig_p4_heard(const char *line, uint32_t now) {
+  int n = 0;
+  char v[8];
+  while (line[n]) n++;
+  pig_heard_t = now;
+  if (pig_lost) {
+    pig_lost = 0;
+    pig_own = PIG_LINK;
+    say_fast("pig link ok");
+  }
+  if (pig_field((const uint8_t *)line, n, "TEMP=", v, (int)sizeof v) > 0) {
+    char *p = mm_put(pig_temp, v);
+    *p = 0;
+  }
+  if (pig_field((const uint8_t *)line, n, "U=", v, 2) == 1) pig_unit[0] = pig_upper(v[0]), pig_unit[1] = 0;
+}
+
+/* the watchdog: a LOST over due now */
+static void pig_watch(uint32_t now) {
+  char t[24], *p;
+  if (!pig_lost && now - pig_heard_t > PIG_WATCH_MS) {
+    pig_lost = 1;
+    pig_own = PIG_LOST;
+    pig_lost_due = now + PIG_LOST_EVERY_MS;
+    pig_n_lost++;
+    p = mm_int(mm_put(t, "pig lost ms="), (int32_t)(now - pig_heard_t));
+    *p = 0;
+    say_fast(t);
+  } else if (pig_lost && (int32_t)(now - pig_lost_due) >= 0) {
+    pig_own = PIG_LOST;
+    pig_lost_due = now + PIG_LOST_EVERY_MS;
+    say_fast("pig lost again");
+  }
+}
+
+/* the Mini's own over's line: "LOST BT TEMP=21.50 U=F" or "LINK OK" */
+static int pig_own_line(int kind, char *line) {
+  char *p;
+  if (kind == PIG_LINK) {
+    p = mm_put(line, "LINK OK");
+  } else {
+    p = mm_put(line, "LOST BT");
+    if (pig_temp[0]) p = mm_put(mm_put(p, " TEMP="), pig_temp);
+    if (pig_unit[0]) p = mm_put(mm_put(p, " U="), pig_unit);
+  }
+  *p = 0;
+  return (int)(p - line);
+}
+
 /* the next line to relay: the P4's (nusimg.c's queue), else on a bench build one of its own */
 static int pig_next_line(char *line, int max, uint32_t now) {
-  int n = bt_nus_pop_line(line, max);
+  int n;
+  if (pig_held[0]) {                    /* (already counted as heard) */
+    char *p = mm_put(line, pig_held);
+    *p = 0;
+    pig_held[0] = 0;
+    return (int)(p - line);
+  }
+  n = bt_nus_pop_line(line, max);
+  if (n > 0) pig_p4_heard(line, now);
 #if PIG_SELF
   if (n <= 0 && pig_self_n < (uint32_t)PIG_SELF && pig_self_n < sizeof pig_self / sizeof pig_self[0] &&
       (int32_t)(now - pig_self_due) >= 0) {
@@ -120,7 +202,7 @@ static void pig_screen(uint32_t now, int force) {
   char *p;
   if (!A->lines || (!force && now - pig_show_t < 1000u)) return;
   pig_show_t = now;
-  text[1] = pig_busy ? "ON AIR" : bt_nus_connected() ? "P4 LINKED" : "WAITING P4";
+  text[1] = pig_busy ? "ON AIR" : pig_lost ? "P4 LOST" : bt_nus_connected() ? "P4 LINKED" : "WAITING P4";
   p = mm_put(l2, pig_kind_last ? pig_word(pig_kind_last) : "NO ALERT");
   *p = 0;
   text[2] = l2;
@@ -133,6 +215,7 @@ static void pig_screen(uint32_t now, int force) {
 int bt_app_start(const mm_api_t *api) {
   char t[48];
   link_arm(api, &pig_l);
+  pig_heard_t = api->ms();                /* the watchdog runs from the start */
   char *p = mm_int(mm_put(t, "pig start " NUS_NAME " pa="), (int32_t)PIG_PA);
   p = mm_int(mm_put(p, " baud="), (int32_t)LINK_BAUD);
 #if PIG_SELF
@@ -198,24 +281,41 @@ int bt_app_poll(uint32_t now) {
 
   if (link_poll(api, &pig_l)) pig_heard();
 
-  if (pig_next_line(line, (int)sizeof line, now) > 0) {
+  n = 0;
+  if (!pig_own && pig_next_line(line, (int)sizeof line, now) > 0) {
     n = pig_from_line(line, d);
     if (!n) {
-      pig_n_skip++;
-      bt_nus_send("ERR NOT RELAYED\n");
-    } else {
-      pig_kind_last = pig_parse(d, n);
-      pig_q = ++pig_seq;
-      link_tx_begin(api, &pig_x, ML_DATA, pig_q, d, n, PIG_PA);
-      pig_busy = 1;
-      p = pig_hex2(mm_put(t, "TX q="), pig_q);
-      *p++ = ' ';
-      for (int i = 0; i < n; i++) *p++ = (char)d[i];
-      *p++ = '\n';
-      *p = 0;
-      bt_nus_send(t);
-      pig_screen(now, 1);
+      int k = pig_pack(line, d);
+      if (k && pig_kind(d + PIG_TAG_LEN, k - PIG_TAG_LEN) == PIG_HB) {
+        say_fast("pig hb");             /* the heartbeat: off the air, no answer */
+      } else {
+        pig_n_skip++;
+        bt_nus_send("ERR NOT RELAYED\n");
+      }
     }
+  }
+  pig_watch(now);
+  if (pig_own) {                        /* the Mini's own over goes first; the P4's line waits */
+    if (n) {
+      char *q = mm_put(pig_held, line);
+      *q = 0;
+    }
+    pig_own_line(pig_own, line);
+    pig_own = 0;
+    n = pig_pack(line, d);
+  }
+  if (n) {
+    pig_kind_last = pig_parse(d, n);
+    pig_q = ++pig_seq;
+    link_tx_begin(api, &pig_x, ML_DATA, pig_q, d, n, PIG_PA);
+    pig_busy = 1;
+    p = pig_hex2(mm_put(t, "TX q="), pig_q);
+    *p++ = ' ';
+    for (int i = 0; i < n; i++) *p++ = (char)d[i];
+    *p++ = '\n';
+    *p = 0;
+    bt_nus_send(t);
+    pig_screen(now, 1);
   }
   pig_screen(now, 0);
   return 0;
@@ -231,6 +331,7 @@ void bt_app_end(void) {
   p = mm_int(mm_put(t, "pig end tx="), (int32_t)pig_n_tx);
   p = mm_int(mm_put(p, " err="), (int32_t)pig_n_err);
   p = mm_int(mm_put(p, " rx="), (int32_t)pig_n_rx);
-  mm_int(mm_put(p, " skip="), (int32_t)pig_n_skip);
+  p = mm_int(mm_put(p, " skip="), (int32_t)pig_n_skip);
+  mm_int(mm_put(p, " lost="), (int32_t)pig_n_lost);
   A->say(t);
 }

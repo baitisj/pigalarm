@@ -20,9 +20,9 @@ checkout, against that repository's existing 70 cm link (`c/k6/mod/minilink.h`,
 | --- | --- | --- |
 | `main/ble_nus_client.c` (existing) | ESP32-P4 | Connects to the Mini as a NUS central and writes `ALERT` / `FAULT` / `CLEAR` / `TEST` lines (docs/BLE_PROTOCOL.md). No change was needed. |
 | `blowfang/nusimg.c`, `bt_nus.h` (Gemini's) | Mini | NUS GATT server on image 8's own Bluetooth controller (module level 5). |
-| `blowfang/mini/pignus.c` | Mini | `nusimg.c` with `-D BT_APP`: each alert line goes out as one link over. 8.8 KB module. |
+| `blowfang/mini/pignus.c` | Mini | `nusimg.c` with `-D BT_APP`: each alert line goes out as one link over, and a 2-minute heartbeat watchdog sends `PIG LOST BT` when the P4 goes quiet. 10.2 KB module. |
 | `blowfang/pigmsg.h` | Mini, K6 | The packet's data: `PIG ` and the line, upper case, at most 40 bytes. |
-| `blowfang/k6/pigrx.c` | K6 | Listens for 10 minutes (`PIG_SECONDS`), and on an alert strobes the flashlight and plays the wheeks. 4.7 KB module, receive only (the bench's armed build, `PIG_ARM`, keys once for its cue). |
+| `blowfang/k6/pigrx.c` | K6 | Listens for 10 minutes (`PIG_SECONDS`), and on an alarm wheeks, strobes the flashlight and blinks the backlight until * then # are held, with the condition and temperature in big letters. 3.9 KB module (-Oz), receive only (the bench's armed build, `PIG_ARM`, keys once for its cue). |
 | `blowfang/wheek.h` | K6, PC | The guinea pig synthesizer. |
 | `blowfang/tools/pig_kiss.py` | bench | Sends a test alert through any KISS modem port (the Pluto's `tnc`). |
 
@@ -54,19 +54,46 @@ checkout, against that repository's existing 70 cm link (`c/k6/mod/minilink.h`,
   obscures the message (97.113).
 - **Third-party traffic:** the alerts are Jeff's own station telemetry to Jeff's own radio.
 
-## The K6's ring
+## The heartbeat (Jeff, 2026-12-15)
 
-| Kind | Ring (`W` wheek, `L` long wheek, `C` soft chirp, `_` 100 ms, `\|` 500 ms) | Length |
-| --- | --- | --- |
-| ALERT | `WW_L\|WW_L\|WW_L` | 4.5 s |
-| FAULT | `W_W_W\|W_W_W` | 3 s |
-| TEST | `W_L` | 0.9 s |
-| CLEAR | `C_C` | 0.3 s |
+The P4 writes `HB TEMP=21.50 U=F` every minute while the link is up, and once right after it
+connects. The Mini keeps it off the air and doesn't answer it. Any line from the P4 restarts a
+2-minute watchdog (`PIG_WATCH_MS`), which also runs from the Mini module's start. When it runs
+out, the Mini sends `PIG LOST BT TEMP=21.50 U=F` (the P4's last TEMP and U, when it sent any)
+and sends it again every 15 minutes (`PIG_LOST_EVERY_MS`) while the P4 stays silent. The first
+line from the P4 after that sends `PIG LINK OK` once, ahead of that line's own over.
 
-The flashlight (PB7) strobes at about 8 Hz for the whole ring, and the green LED stays lit.
-Pressing a key silences the ring. Each over carries its packet twice, and the second copy (same
-sequence number) does not ring again. Every ring can be changed at build time
-(`-D PIG_RING_ALERT='"WW_L"'`).
+## The K6's alarm
+
+Jeff, 2026-12-15: "The K6 should always wheek and blink (with the display backlight also
+blinking) until someone presses and holds the * key for three seconds, followed by the # key for
+three seconds (provide directions at the bottom of the display)."
+
+| Kind | Big letters | Small line | Ring (`W` wheek, `L` long wheek, `C` chirp, `_` 100 ms, `\|` 500 ms) | Until |
+| --- | --- | --- | --- | --- |
+| ALERT | TOO COLD / 34.2°F | LIMIT 35.6 F | `WW_L\|WW_L\|WW_L` | silenced |
+| FAULT | SENSOR / FAULT | RX, rings | `W_W_W\|W_W_W` | silenced |
+| LOST | BT LINK / LOST! | LAST 64.8 F (or NO P4 FOR 2 MIN) | `L_L_L` | silenced |
+| TEST | TEST / 70.7°F | RX, rings | `W_L` | silenced (`-D PIG_LATCH_TEST=0`: once) |
+| CLEAR | TEMP OK / 38.1°F | RX, rings | `C_C` | once |
+| LINK | BT LINK / OK | RX, rings | `C_C` | once |
+
+An alarm repeats its ring, with 500 ms between rounds, until someone holds **\*** for 3 s and
+then **#** for 3 s. # has to come within 10 s of letting go of *, or the sequence starts over.
+The directions sit on the bottom line: `HOLD * 3S, THEN # 3S`, then `NOW HOLD # FOR 3S`. The
+flashlight (PB7) strobes at about 8 Hz, the display's backlight (PF7) blinks (384 ms on, 128 ms
+off), and the green LED stays lit the whole time. The module never ends during an alarm, even
+past `PIG_SECONDS`, and the keys that silenced it don't count as the "hold a key to end" until
+they are let go. The K6 keeps listening while it rings (every 4 ms, without stopping the
+samples). A newer alarm takes over the ring, and a CLEAR or LINK OK shows on the screen with
+`RINGING: ...` on the small line while the alarm rings on. Each over carries its packet twice,
+and the second copy (same sequence number) is ignored.
+
+The big letters are a 5x7 font drawn at twice its size (10 characters a line) in the screen's
+bitmap area. Temperatures arrive in °C and show in the unit the P4's screen uses (`U=F` or
+`U=C`; °C when there is none), to a tenth of a degree. * and # are read straight from the keypad
+matrix (rows PB10 and PB0, column PF6, as blowfang's morse.c), because the module API only
+reports "a key". Every ring can be changed at build time (`-D PIG_RING_ALERT='"WW_L"'`).
 
 The wheek sweeps from about 1.1 kHz up to 2.9 kHz in a quarter second, with its 2nd harmonic,
 a 28 Hz vibrato of about 3 %, a little breath noise at the start, and a short fall at the end.
@@ -98,12 +125,16 @@ same thing (`.github/workflows/radio-relay.yml`) against a pinned blowfang commi
    transmitter. It checks that an ALERT line becomes one over at pa 0, the packet twice
    (decoded with minilink.h's own `ml_open`), AG7EW in Morse, only modem and tone registers
    written while keyed, `TX OK` back to the P4, other lines refused, overs in order, a busy
-   channel (`r=-2`) and a refused key-up (`r=-3`).
+   channel (`r=-2`) and a refused key-up (`r=-3`), heartbeats kept off the air, `PIG LOST BT` after
+   120 s of silence and again 15 minutes on, and `PIG LINK OK` before the P4's next line.
 4. `tests/test_k6_pigrx.py`: the K6 module on blowfang's emulated Cortex-M0 with its FSK modem
-   and TIM1 models. It checks that the ring plays, the pitch sweeps up, the flashlight strobes
-   and goes dark, everything is restored, copies are not rung twice, other packets are ignored,
-   either byte order and inverted bits are read, a key silences the ring, a held key ends the
-   module, 2 m tunes, and it runs on an image without a screen or LED.
+   and TIM1 models, and a keypad matrix. It checks that an alarm rings past `PIG_SECONDS` until *
+   then # are held, that wrong presses don't silence it, the big letters on the screen
+   (bitmap-compared against the font), the backlight blinking and its setting put back, the
+   pitch sweeping up (also with the radio's 117 us register reads while it listens), a newer
+   alarm taking over, CLEAR and LINK OK ringing once, everything restored, copies ignored, other
+   packets ignored, either byte order and inverted bits, a held key ending the module, 2 m
+   tuning, and an image without a screen or LED.
 5. With `PI32V2_BIN` set, the Mini module is built by blowfang's `mini_mod.py` with the pinned
    pi32v2-llvm, which also runs its check for the compiler's known faults.
 

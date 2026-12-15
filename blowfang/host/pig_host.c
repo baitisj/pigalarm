@@ -42,6 +42,46 @@ static void test_pigmsg(void) {
     int n = pig_from_line("ALERT TEMP=-123.456789 THRESH=-100.000000 EXTRA", d);
     check(n == PIG_DATA_MAX && pig_parse(d, n) == PIG_ALERT, "cut at the link's 40 bytes, still an ALERT");
   }
+  check(from_line_is("HB TEMP=21.50 U=F", 0), "the heartbeat stays off the air");
+  check(from_line_is("LOST BT", 0) && from_line_is("LINK OK", 0), "the P4 can't send the Mini's own words");
+  {
+    uint8_t d[PIG_DATA_MAX];
+    int n = pig_pack("LOST BT TEMP=-3.50 U=F", d), m;
+    check(n == 26 && !memcmp(d, "PIG LOST BT TEMP=-3.50 U=F", 26) && pig_parse(d, n) == PIG_LOST,
+          "the Mini's LOST packs and parses");
+    m = pig_pack("LINK OK", d);
+    check(m == 11 && pig_parse(d, m) == PIG_LINK, "and its LINK OK");
+    m = pig_pack("HB TEMP=1.00", d);
+    check(m && pig_parse(d, m) == PIG_NONE, "a heartbeat on the air is not an alert");
+  }
+  {
+    const uint8_t a[] = "ALERT TEMP=-12.34 THRESH=-10.00 U=F";
+    char v[8];
+    int32_t c = 0;
+    check(pig_field(a, sizeof a - 1, "TEMP=", v, 8) == 6 && !strcmp(v, "-12.34"), "field TEMP");
+    check(pig_field(a, sizeof a - 1, "THRESH=", v, 8) == 6 && !strcmp(v, "-10.00"), "field THRESH");
+    check(pig_field(a, sizeof a - 1, "U=", v, 8) == 1 && !strcmp(v, "F"), "field U");
+    check(pig_field(a, sizeof a - 1, "H=", v, 8) == -1 && pig_field(a, 3, "TEMP=", v, 8) == -1, "no such field");
+    check(pig_centi("-12.34", &c) && c == -1234 && pig_centi("3.4", &c) && c == 340 && pig_centi("21", &c) &&
+              c == 2100 && pig_centi("1.239", &c) && c == 123,
+          "temperatures in hundredths");
+    check(!pig_centi("NA", &c) && !pig_centi("", &c) && !pig_centi("-", &c) && !pig_centi("1.2.3", &c) &&
+              !pig_centi("123456", &c),
+          "NA and junk are not temperatures");
+  }
+  {
+    static const struct { int32_t c; char u; const char *want; } tt[] = {
+        {120, 'F', "34.2*F"}, {-350, 'F', "25.7*F"}, {-2000, 'F', "-4.0*F"}, {-1778, 'F', "0.0*F"},
+        {1830, 'F', "64.9*F"}, {120, 'C', "1.2*C"}, {-1234, 'C', "-12.3*C"}, {-4, 'C', "0.0*C"},
+        {2150, 0, "21.5*C"}, {-4000, 'F', "-40.0*F"}};
+    int ok = 1;
+    for (unsigned i = 0; i < sizeof tt / sizeof tt[0]; i++) {
+      char b[16];
+      *pig_temp_text(b, tt[i].c, tt[i].u, '*') = 0;
+      if (strcmp(b, tt[i].want)) printf("     %d %c -> %s, want %s\n", (int)tt[i].c, tt[i].u, b, tt[i].want), ok = 0;
+    }
+    check(ok, "temperatures for the screen, in F or C");
+  }
   {
     const uint8_t a[] = "PIG ALERT TEMP=1.20", b[] = "PIG CLEAR", c[] = "K6 BEACON 00", e[] = "E:PIG ALERT",
                   f[] = "PIG HELLO";

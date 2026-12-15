@@ -10,7 +10,10 @@
  *   - a line that is not an alert is answered "ERR NOT RELAYED" and never keys;
  *   - two alerts in a row go out as two overs, in order, sequence 1 and 2;
  *   - a busy channel holds the over and ends it "TX ERR q=.. r=-2" after 15 s; a refused key-up
- *     gives r=-3.
+ *     gives r=-3;
+ *   - the heartbeat: "HB ..." lines stay off the air and get no answer; two minutes with no line
+ *     from the P4 sends "PIG LOST BT TEMP=.. U=F" (its last values), again 15 minutes on and not
+ *     before; the P4's next line sends "PIG LINK OK" first and then its own over.
  *
  * Built again with -D PIG_SELF=2 -D PIG_PA=104 (the bench's transmitter test, no P4): with nobody
  * connected, the module sends its own TEST and then ALERT line, one over each, in order, at pa 104,
@@ -271,6 +274,39 @@ int main(void) {
   nus_write("TEST TEMP=21.50\n");
   run_ms(2000);
   check(tx_on_calls == 4 && strstr(notes, "TX ERR q=05 r=-3\n"), "a refused key-up: TX ERR r=-3");
+  tx_on_ret = 0;
+
+  /* 6. the heartbeat */
+  notes[0] = 0, n_pkts = 0;
+  nus_write("HB TEMP=18.20 U=F\n");
+  run_ms(2000);
+  check(tx_on_calls == 4 && !notes[0], "a heartbeat: off the air, no answer");
+  for (int i = 0; i < 3; i++) {                            /* 3 more minutes of heartbeats */
+    run_ms(58000);
+    nus_write("HB TEMP=-3.50 U=F\n");
+  }
+  run_ms(2000);
+  check(tx_on_calls == 4 && !n_pkts, "heartbeats every minute keep the link: nothing sent");
+  run_ms(117000);
+  check(tx_on_calls == 4, "nothing yet at 119 s of silence");
+  run_ms(12000);
+  check(tx_on_calls == 5 && n_pkts == 2 && opened_is(0, ML_DATA, 6, "PIG LOST BT TEMP=-3.50 U=F"),
+        "over 120 s of silence: PIG LOST BT with the P4's last TEMP and U");
+  n_pkts = 0;
+  run_ms(14UL * 60000UL);
+  check(tx_on_calls == 5, "not again inside 15 minutes");
+  run_ms(70000);
+  check(tx_on_calls == 6 && opened_is(0, ML_DATA, 7, "PIG LOST BT TEMP=-3.50 U=F"), "again 15 minutes on");
+  n_pkts = 0, notes[0] = 0;
+  nus_write("ALERT TEMP=1.20 THRESH=2.00 U=F\n");
+  run_ms(25000);
+  check(tx_on_calls == 8 && n_pkts == 4 && opened_is(0, ML_DATA, 8, "PIG LINK OK") &&
+            opened_is(2, ML_DATA, 9, "PIG ALERT TEMP=1.20 THRESH=2.00 U=F"),
+        "the P4 back: PIG LINK OK, then its ALERT");
+  n_pkts = 0;
+  nus_write("HB TEMP=1.10 U=F\n");
+  run_ms(60000);
+  check(tx_on_calls == 8 && !n_pkts, "linked again: no LINK OK on the next heartbeat");
 
   printf("\n%s (%d failures)\n", fails ? "FAIL" : "PASS", fails);
   return fails != 0;
