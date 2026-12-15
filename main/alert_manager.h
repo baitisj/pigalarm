@@ -49,6 +49,13 @@ void alert_manager_on_link_ready(void);
 void alert_manager_trigger_test(void);
 
 /**
+ * Send the current state once over BLE only (no ntfy): ALERT while LOW TEMP, FAULT while the
+ * sensor is lost, otherwise CLEAR with the last reading. For the bench console's "pig state":
+ * a receiver that missed a CLEAR (or was restarted) learns where things stand.
+ */
+void alert_manager_send_state(void);
+
+/**
  * Toggle silence/acknowledge on the current active alarm (stops periodic re-alerts until state changes).
  */
 void alert_manager_toggle_silence(void);

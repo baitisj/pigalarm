@@ -344,6 +344,33 @@ void alert_manager_on_link_ready(void)
     }
 }
 
+void alert_manager_send_state(void)
+{
+    if (!s_lock) {
+        return;
+    }
+    pigalarm_settings_t cfg;
+    app_config_get(&cfg);
+    dispatch_job_t job = {
+        .threshold_c = decic_to_c(cfg.threshold_decic),
+        .is_realert = true,
+        .ble_only = true,
+    };
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    if (s_snap.state == ALERT_STATE_LOW_TEMP) {
+        job.kind = DISPATCH_LOW_TEMP;
+        job.temp_c = s_snap.last_reading.temperature_c;
+    } else if (s_snap.state == ALERT_STATE_SENSOR_FAULT) {
+        job.kind = DISPATCH_SENSOR_FAULT;
+    } else {
+        job.kind = DISPATCH_CLEAR;
+        job.temp_c = s_snap.last_reading.valid ? s_snap.last_reading.temperature_c : NAN;
+    }
+    xSemaphoreGive(s_lock);
+    ESP_LOGI(TAG, "Bench: sending the current state over BLE");
+    enqueue_job(&job, 0);
+}
+
 void alert_manager_trigger_test(void)
 {
     pigalarm_settings_t cfg;
