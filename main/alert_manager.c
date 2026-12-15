@@ -1,5 +1,6 @@
 #include "alert_manager.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 #include "app_config.h"
@@ -20,11 +21,12 @@ typedef enum {
     DISPATCH_SENSOR_FAULT,
     DISPATCH_CLEAR,
     DISPATCH_TEST,
+    DISPATCH_HEARTBEAT,
 } dispatch_kind_t;
 
 typedef struct {
     dispatch_kind_t kind;
-    float temp_c;
+    float temp_c;           /* NAN when there is no reading: sent as TEMP=NA */
     float threshold_c;
     bool is_realert;
     bool ble_only;          /* the link came back: resend over BLE, no new ntfy push */
@@ -32,6 +34,11 @@ typedef struct {
 
 static SemaphoreHandle_t s_lock = NULL;
 static QueueHandle_t s_dispatch_q = NULL;
+static esp_timer_handle_t s_hb_timer = NULL;
+
+/* "HB TEMP=18.20 U=F" every minute while the NUS link is up, so the Mini can tell the P4 is
+ * still there (no line for 2 minutes and it raises BT LINK LOST on the K6). Not sent on air. */
+#define HEARTBEAT_PERIOD_US (60LL * 1000000LL)
 
 static alert_snapshot_t s_snap = {
     .state = ALERT_STATE_NORMAL,
@@ -78,12 +85,36 @@ static void enqueue_dispatch(dispatch_kind_t kind, float temp_c, float threshold
     }
 }
 
+static void fmt_temp(char *out, size_t size, float temp_c)
+{
+    if (isnan(temp_c)) {
+        snprintf(out, size, "NA");
+    } else {
+        snprintf(out, size, "%.2f", temp_c);
+    }
+}
+
 static void alert_dispatch_task(void *arg)
 {
     (void)arg;
     dispatch_job_t job;
 
     while (xQueueReceive(s_dispatch_q, &job, portMAX_DELAY) == pdTRUE) {
+        pigalarm_settings_t cfg;
+        app_config_get(&cfg);
+        const char *unit = (cfg.unit_mode == UNIT_MODE_FREEDOM) ? "F" : "C";
+        char t[16];
+        fmt_temp(t, sizeof(t), job.temp_c);
+
+        if (job.kind == DISPATCH_HEARTBEAT) {
+            char hb[48];
+            snprintf(hb, sizeof(hb), "HB TEMP=%s U=%s\n", t, unit);
+            if (ble_nus_client_send(hb) == ESP_OK) {
+                ESP_LOGI(TAG, "Heartbeat -> BLE: %.*s", (int)strlen(hb) - 1, hb);
+            }
+            continue;       /* no link: nothing to do, the next one follows in a minute */
+        }
+
         char ble_cmd[96] = {0};
         char ntfy_title[80] = {0};
         char ntfy_body[192] = {0};
@@ -92,8 +123,8 @@ static void alert_dispatch_task(void *arg)
 
         switch (job.kind) {
         case DISPATCH_LOW_TEMP:
-            snprintf(ble_cmd, sizeof(ble_cmd), "ALERT TEMP=%.2f THRESH=%.2f\n",
-                     job.temp_c, job.threshold_c);
+            snprintf(ble_cmd, sizeof(ble_cmd), "ALERT TEMP=%s THRESH=%.2f U=%s\n",
+                     t, job.threshold_c, unit);
             snprintf(ntfy_title, sizeof(ntfy_title), "%sPigAlarm: LOW TEMPERATURE",
                      job.is_realert ? "[RE-ALERT] " : "");
             snprintf(ntfy_body, sizeof(ntfy_body),
@@ -115,7 +146,7 @@ static void alert_dispatch_task(void *arg)
             break;
 
         case DISPATCH_CLEAR:
-            snprintf(ble_cmd, sizeof(ble_cmd), "CLEAR TEMP=%.2f\n", job.temp_c);
+            snprintf(ble_cmd, sizeof(ble_cmd), "CLEAR TEMP=%s U=%s\n", t, unit);
             snprintf(ntfy_title, sizeof(ntfy_title), "PigAlarm: Condition Cleared");
             snprintf(ntfy_body, sizeof(ntfy_body),
                      "Sensor healthy and temperature recovered to %.1f C (%.1f F).",
@@ -125,7 +156,7 @@ static void alert_dispatch_task(void *arg)
             break;
 
         case DISPATCH_TEST:
-            snprintf(ble_cmd, sizeof(ble_cmd), "TEST TEMP=%.2f\n", job.temp_c);
+            snprintf(ble_cmd, sizeof(ble_cmd), "TEST TEMP=%s U=%s\n", t, unit);
             snprintf(ntfy_title, sizeof(ntfy_title), "PigAlarm: Test Alert");
             snprintf(ntfy_body, sizeof(ntfy_body),
                      "Manual test triggered from touchscreen. Current temp: %.1f C (%.1f F), threshold: %.1f C (%.1f F).",
@@ -152,6 +183,32 @@ static void alert_dispatch_task(void *arg)
     }
 }
 
+static void heartbeat_send(void)
+{
+    if (!s_lock || !s_dispatch_q) {
+        return;
+    }
+    dispatch_job_t job = {
+        .kind = DISPATCH_HEARTBEAT,
+        .temp_c = NAN,
+        .ble_only = true,
+    };
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    if (s_snap.last_reading.valid) {
+        job.temp_c = s_snap.last_reading.temperature_c;
+    }
+    xSemaphoreGive(s_lock);
+    enqueue_job(&job, 0);
+}
+
+static void heartbeat_cb(void *arg)
+{
+    (void)arg;
+    if (ble_nus_client_is_ready()) {
+        heartbeat_send();
+    }
+}
+
 void alert_manager_init(void)
 {
     if (!s_lock) {
@@ -160,6 +217,15 @@ void alert_manager_init(void)
     if (!s_dispatch_q) {
         s_dispatch_q = xQueueCreate(8, sizeof(dispatch_job_t));
         xTaskCreate(alert_dispatch_task, "alert_dispatch", 6144, NULL, 5, NULL);
+    }
+    if (!s_hb_timer) {
+        const esp_timer_create_args_t args = {
+            .callback = heartbeat_cb,
+            .name = "nus_hb",
+        };
+        if (esp_timer_create(&args, &s_hb_timer) == ESP_OK) {
+            esp_timer_start_periodic(s_hb_timer, HEARTBEAT_PERIOD_US);
+        }
     }
 }
 
@@ -248,6 +314,7 @@ void alert_manager_on_link_ready(void)
     if (!s_lock) {
         return;
     }
+    heartbeat_send();       /* the Mini's watchdog starts from this one */
     pigalarm_settings_t cfg;
     app_config_get(&cfg);
     dispatch_job_t job = {
@@ -280,7 +347,7 @@ void alert_manager_trigger_test(void)
     app_config_get(&cfg);
 
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    float temp_c = s_snap.last_reading.valid ? s_snap.last_reading.temperature_c : 0.0f;
+    float temp_c = s_snap.last_reading.valid ? s_snap.last_reading.temperature_c : NAN;
     snprintf(s_snap.last_event_msg, sizeof(s_snap.last_event_msg), "Test alert sent");
     xSemaphoreGive(s_lock);
 
