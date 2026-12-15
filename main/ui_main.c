@@ -73,19 +73,24 @@ static const char *SAVER_MAP[] = {
     "Never",
     "",
 };
-static const uint32_t REALERT_CHOICES_MIN[] = {
-    5,
-    10,
-    15,
+static const uint32_t REALERT_CHOICES_S[] = {
     30,
     60,
+    120,
+    300,
+    600,
+    900,
+    1200,
 };
 static const char *REALERT_MAP[] = {
+    "30 s",
+    "1 min",
+    "2 min",
     "5 min",
+    "\n",
     "10 min",
     "15 min",
-    "30 min",
-    "60 min",
+    "20 min",
     "",
 };
 static const char *UNIT_MAP[] = {
@@ -191,8 +196,8 @@ static void on_realert_choice(lv_event_t *e)
 {
     (void)e;
     uint32_t i = lv_buttonmatrix_get_selected_button(s_btnm_realert);
-    if (i < sizeof(REALERT_CHOICES_MIN) / sizeof(REALERT_CHOICES_MIN[0])) {
-        app_config_set_realert_min(REALERT_CHOICES_MIN[i]);
+    if (i < sizeof(REALERT_CHOICES_S) / sizeof(REALERT_CHOICES_S[0])) {
+        app_config_set_realert_s(REALERT_CHOICES_S[i]);
         ui_refresh(NULL);
     }
 }
@@ -225,9 +230,9 @@ static void on_open_settings(lv_event_t *e)
             lv_buttonmatrix_clear_button_ctrl(s_btnm_saver, i, LV_BUTTONMATRIX_CTRL_CHECKED);
         }
     }
-    size_t nr = sizeof(REALERT_CHOICES_MIN) / sizeof(REALERT_CHOICES_MIN[0]);
+    size_t nr = sizeof(REALERT_CHOICES_S) / sizeof(REALERT_CHOICES_S[0]);
     for (size_t i = 0; i < nr; i++) {
-        if (REALERT_CHOICES_MIN[i] == cfg.realert_min) {
+        if (REALERT_CHOICES_S[i] == cfg.realert_s) {
             lv_buttonmatrix_set_button_ctrl(s_btnm_realert, i, LV_BUTTONMATRIX_CTRL_CHECKED);
         } else {
             lv_buttonmatrix_clear_button_ctrl(s_btnm_realert, i, LV_BUTTONMATRIX_CTRL_CHECKED);
@@ -442,8 +447,13 @@ static void ui_refresh(lv_timer_t *timer)
         snprintf(buf, sizeof(buf), "%.1f %s", thresh_c, u);
     }
     lv_label_set_text(s_lbl_thresh, buf);
-    snprintf(buf, sizeof(buf), "Clears at %.1f %s  |  Re-alert every %lu min",
-             display_temp(clear_c, mode), u, (unsigned long)cfg.realert_min);
+    if (cfg.realert_s % 60 == 0) {
+        snprintf(buf, sizeof(buf), "Clears at %.1f %s  |  Repeats every %lu min",
+                 display_temp(clear_c, mode), u, (unsigned long)(cfg.realert_s / 60));
+    } else {
+        snprintf(buf, sizeof(buf), "Clears at %.1f %s  |  Repeats every %lu s",
+                 display_temp(clear_c, mode), u, (unsigned long)cfg.realert_s);
+    }
     lv_label_set_text(s_lbl_thresh_sub, buf);
 
     /* Silence button state */
@@ -522,13 +532,14 @@ static lv_obj_t *create_card_title(lv_obj_t *card, const char *text)
     return lbl;
 }
 
-static lv_obj_t *create_choice(lv_obj_t *card, const char **map, lv_event_cb_t cb)
+static lv_obj_t *create_choice(lv_obj_t *card, const char **map, int32_t h, lv_event_cb_t cb)
 {
     lv_obj_t *m = lv_buttonmatrix_create(card);
     lv_buttonmatrix_set_map(m, map);
     lv_buttonmatrix_set_button_ctrl_all(m, LV_BUTTONMATRIX_CTRL_CHECKABLE);
     lv_buttonmatrix_set_one_checked(m, true);
-    lv_obj_set_size(m, 632, 100);
+    lv_obj_set_size(m, 632, h);
+    lv_obj_set_style_pad_row(m, 10, 0);
     lv_obj_align(m, LV_ALIGN_BOTTOM_MID, 0, 0);
     lv_obj_set_style_bg_opa(m, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(m, 0, 0);
@@ -599,29 +610,29 @@ static void settings_create(lv_obj_t *scr)
     lv_obj_set_style_text_font(sub, &lv_font_montserrat_18, 0);
     lv_obj_set_style_text_color(sub, COL_MUTED, 0);
     lv_obj_align(sub, LV_ALIGN_TOP_LEFT, 0, 36);
-    s_btnm_saver = create_choice(card_s, SAVER_MAP, on_saver_choice);
+    s_btnm_saver = create_choice(card_s, SAVER_MAP, 100, on_saver_choice);
 
     /* Units */
     lv_obj_t *card_u = create_card(s_settings, 24, 610, 672, 200);
     create_card_title(card_u, "TEMPERATURE UNITS");
-    s_btnm_unit = create_choice(card_u, UNIT_MAP, on_unit_choice);
+    s_btnm_unit = create_choice(card_u, UNIT_MAP, 100, on_unit_choice);
 
     /* Alarm repeat */
-    lv_obj_t *card_r = create_card(s_settings, 24, 830, 672, 250);
+    lv_obj_t *card_r = create_card(s_settings, 24, 830, 672, 300);
     create_card_title(card_r, "REPEAT ALARM EVERY");
     lv_obj_t *sub_r = lv_label_create(card_r);
     lv_label_set_text(sub_r, "While an alarm lasts and isn't silenced: radio and ntfy.");
     lv_obj_set_style_text_font(sub_r, &lv_font_montserrat_18, 0);
     lv_obj_set_style_text_color(sub_r, COL_MUTED, 0);
     lv_obj_align(sub_r, LV_ALIGN_TOP_LEFT, 0, 36);
-    s_btnm_realert = create_choice(card_r, REALERT_MAP, on_realert_choice);
+    s_btnm_realert = create_choice(card_r, REALERT_MAP, 170, on_realert_choice);
 
     s_lbl_settings_note = lv_label_create(s_settings);
     lv_label_set_text(s_lbl_settings_note, "");
     lv_obj_set_style_text_font(s_lbl_settings_note, &lv_font_montserrat_18, 0);
     lv_obj_set_style_text_color(s_lbl_settings_note, COL_MUTED, 0);
     lv_obj_set_style_text_align(s_lbl_settings_note, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_align(s_lbl_settings_note, LV_ALIGN_TOP_MID, 0, 1110);
+    lv_obj_align(s_lbl_settings_note, LV_ALIGN_TOP_MID, 0, 1150);
 }
 
 void ui_main_init(void)

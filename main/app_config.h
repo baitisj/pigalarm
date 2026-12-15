@@ -16,7 +16,7 @@ typedef enum {
 typedef struct {
     int32_t threshold_decic;    /* Alert threshold in tenths of deg C (e.g. 20 = 2.0 C) */
     int32_t hysteresis_decic;   /* Clear hysteresis in tenths of deg C (e.g. 10 = 1.0 C) */
-    uint32_t realert_min;       /* Periodic re-alert interval in minutes */
+    uint32_t realert_s;         /* Periodic re-alert interval in seconds, 30..1200 */
     pigalarm_unit_mode_t unit_mode;
     uint16_t screensaver_s;     /* Seconds idle before the screen turns off; 0 = never */
     uint8_t brightness_pct;     /* Backlight brightness, 10..100 % */
@@ -57,9 +57,12 @@ esp_err_t app_config_set_screensaver_s(uint16_t seconds);
 esp_err_t app_config_set_brightness_pct(uint8_t percent);
 
 /**
- * Update the alarm repeat interval (clamped to 1..240 minutes) and persist to NVS.
+ * Update the alarm repeat interval (clamped to 30..1200 seconds) and persist to NVS.
  */
-esp_err_t app_config_set_realert_min(uint32_t minutes);
+esp_err_t app_config_set_realert_s(uint32_t seconds);
+
+#define PIGALARM_REALERT_MIN_S 30
+#define PIGALARM_REALERT_MAX_S 1200
 
 /**
  * Helper conversions between internal MKS (deg C) and display Freedom Units (deg F).

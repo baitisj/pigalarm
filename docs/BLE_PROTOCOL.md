@@ -22,7 +22,7 @@ All commands are ASCII, newline-terminated (`\n`), and always use **MKS (°C)** 
 | `FAULT BME280_LOST\n` | BME280 I2C sensor disconnected / unresponsive | Sends `PIG FAULT ...`; the K6 rings until `*` then `#` are held 3 s each |
 | `CLEAR TEMP=3.40 U=F\n` | Alarm condition cleared (sensor healthy & above hysteresis) | Sends `PIG CLEAR ...`; the K6 chirps once |
 | `TEST TEMP=21.50 U=F\n` | Manual "Test Alert" pressed on touchscreen | Sends `PIG TEST ...`; the K6 shows TEST with the temperature and rings until `*` then `#` are held 3 s each |
-| `HB TEMP=21.50 U=F R=15\n` | Heartbeat: every 60 s while the link is up, and once right after NUS discovery. `R` is the alarm repeat interval in minutes, set on the P4's Settings screen | Nothing on air. Any line from the P4 resets the Mini's 2-minute watchdog; after 120 s of silence it sends `PIG LOST BT` (and again every `R` minutes from the last heartbeat, 15 if none, while the outage lasts), which the K6 rings until `*` then `#` are held 3 s each; `PIG LINK OK` once the P4 is back, which the K6 chirps once |
+| `HB TEMP=21.50 U=F R=900\n` | Heartbeat: every 60 s while the link is up, and once right after NUS discovery. `R` is the alarm repeat interval in seconds (30 to 1200), set on the P4's Settings screen | Nothing on air. Any line from the P4 resets the Mini's 2-minute watchdog; after 120 s of silence it sends `PIG LOST BT` (and again every `R` seconds from the last heartbeat, 900 if none, while the outage lasts), which the K6 rings until `*` then `#` are held 3 s each; `PIG LINK OK` once the P4 is back, which the K6 chirps once |
 
 ## Replies from the Mini (NUS TX notifications)
 

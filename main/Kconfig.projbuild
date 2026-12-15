@@ -118,13 +118,13 @@ menu "PigAlarm Configuration"
             help
                 Temperature must rise above (threshold + hysteresis) before clearing a LOW_TEMP alarm.
 
-        config PIGALARM_REALERT_INTERVAL_MIN
-            int "Periodic Re-Alert Interval (minutes)"
-            default 15
-            range 1 240
+        config PIGALARM_REALERT_INTERVAL_SEC
+            int "Periodic Re-Alert Interval (seconds)"
+            default 900
+            range 30 1200
             help
                 How often to re-send ntfy and BLE radio alerts while an alarm remains active (unless silenced).
-                Default for the Settings screen's choice (5, 10, 15, 30 or 60 min; saved in NVS).
+                Default for the Settings screen's choice (30 s to 20 min; saved in NVS).
     endmenu
 
     menu "Display Settings"

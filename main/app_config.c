@@ -14,13 +14,13 @@ static const char *KEY_UNIT_MODE = "unit_mode";
 static const char *KEY_SAVER_S = "saver_s";
 static const char *KEY_BRIGHT = "bright";
 static const char *KEY_BOOTS = "boots";
-static const char *KEY_REALERT = "realert_m";
+static const char *KEY_REALERT = "realert_s";
 
 static SemaphoreHandle_t s_lock = NULL;
 static pigalarm_settings_t s_settings = {
     .threshold_decic = CONFIG_PIGALARM_DEFAULT_THRESHOLD_DECIC,
     .hysteresis_decic = CONFIG_PIGALARM_HYSTERESIS_DECIC,
-    .realert_min = CONFIG_PIGALARM_REALERT_INTERVAL_MIN,
+    .realert_s = CONFIG_PIGALARM_REALERT_INTERVAL_SEC,
 #if CONFIG_PIGALARM_DEFAULT_UNIT_FREEDOM
     .unit_mode = UNIT_MODE_FREEDOM,
 #else
@@ -83,8 +83,9 @@ esp_err_t app_config_init(void)
             val_u8 >= PIGALARM_BRIGHTNESS_MIN_PCT && val_u8 <= PIGALARM_BRIGHTNESS_MAX_PCT) {
             s_settings.brightness_pct = val_u8;
         }
-        if (nvs_get_u16(nvs, KEY_REALERT, &val_u16) == ESP_OK && val_u16 >= 1 && val_u16 <= 240) {
-            s_settings.realert_min = val_u16;
+        if (nvs_get_u16(nvs, KEY_REALERT, &val_u16) == ESP_OK &&
+            val_u16 >= PIGALARM_REALERT_MIN_S && val_u16 <= PIGALARM_REALERT_MAX_S) {
+            s_settings.realert_s = val_u16;
         }
         uint32_t val_u32 = 0;
         if (nvs_get_u32(nvs, KEY_BOOTS, &val_u32) == ESP_OK) {
@@ -104,13 +105,13 @@ esp_err_t app_config_init(void)
         nvs_close(nvs);
     }
 
-    ESP_LOGI(TAG, "Loaded settings: boot=%lu (%s), threshold=%.1f C, hysteresis=%.1f C, realert=%lu min, "
+    ESP_LOGI(TAG, "Loaded settings: boot=%lu (%s), threshold=%.1f C, hysteresis=%.1f C, realert=%lu s, "
              "unit=%s, screen saver=%u s, brightness=%u%%",
              (unsigned long)s_settings.boot_count,
              esp_err_to_name(boot_err),
              decic_to_c(s_settings.threshold_decic),
              decic_to_c(s_settings.hysteresis_decic),
-             (unsigned long)s_settings.realert_min,
+             (unsigned long)s_settings.realert_s,
              s_settings.unit_mode == UNIT_MODE_FREEDOM ? "F" : "C",
              (unsigned)s_settings.screensaver_s,
              (unsigned)s_settings.brightness_pct);
@@ -223,17 +224,17 @@ esp_err_t app_config_set_brightness_pct(uint8_t percent)
     return err;
 }
 
-esp_err_t app_config_set_realert_min(uint32_t minutes)
+esp_err_t app_config_set_realert_s(uint32_t seconds)
 {
-    if (minutes < 1) {
-        minutes = 1;
-    } else if (minutes > 240) {
-        minutes = 240;
+    if (seconds < PIGALARM_REALERT_MIN_S) {
+        seconds = PIGALARM_REALERT_MIN_S;
+    } else if (seconds > PIGALARM_REALERT_MAX_S) {
+        seconds = PIGALARM_REALERT_MAX_S;
     }
     if (s_lock) {
         xSemaphoreTake(s_lock, portMAX_DELAY);
     }
-    s_settings.realert_min = minutes;
+    s_settings.realert_s = seconds;
     if (s_lock) {
         xSemaphoreGive(s_lock);
     }
@@ -241,12 +242,12 @@ esp_err_t app_config_set_realert_min(uint32_t minutes)
     nvs_handle_t nvs;
     esp_err_t err = nvs_open(NVS_NAMESPACE, NVS_READWRITE, &nvs);
     if (err == ESP_OK) {
-        err = nvs_set_u16(nvs, KEY_REALERT, (uint16_t)minutes);
+        err = nvs_set_u16(nvs, KEY_REALERT, (uint16_t)seconds);
         if (err == ESP_OK) {
             err = nvs_commit(nvs);
         }
         nvs_close(nvs);
     }
-    ESP_LOGI(TAG, "Saved repeat interval: %lu min (err=%s)", (unsigned long)minutes, esp_err_to_name(err));
+    ESP_LOGI(TAG, "Saved repeat interval: %lu s (err=%s)", (unsigned long)seconds, esp_err_to_name(err));
     return err;
 }
