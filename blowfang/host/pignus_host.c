@@ -304,9 +304,25 @@ int main(void) {
             opened_is(2, ML_DATA, 9, "PIG ALERT TEMP=1.20 THRESH=2.00 U=F"),
         "the P4 back: PIG LINK OK, then its ALERT");
   n_pkts = 0;
-  nus_write("HB TEMP=1.10 U=F\n");
+  nus_write("HB TEMP=1.10 U=F R=60\n");
   run_ms(60000);
   check(tx_on_calls == 8 && !n_pkts, "linked again: no LINK OK on the next heartbeat");
+
+  /* 7. the P4's alarm repeat (R=, seconds) sets how often LOST repeats */
+  run_ms(65000);
+  check(tx_on_calls == 9, "silent again: LOST at 120 s");
+  run_ms(55000);
+  check(tx_on_calls == 9, "not again inside R=60 s");
+  run_ms(10000);
+  check(tx_on_calls == 10, "again R=60 s on, not 15 minutes");
+  nus_write("HB TEMP=1.10 U=F R=5\n");                    /* 5 s: held to 30 s */
+  run_ms(140000);
+  check(tx_on_calls == 12, "back (LINK OK), then LOST 120 s on");
+  {
+    int c = tx_on_calls;
+    run_ms(60000);
+    check(tx_on_calls - c == 2, "R=5 held to 30 s: two more LOSTs a minute");
+  }
 
   printf("\n%s (%d failures)\n", fails ? "FAIL" : "PASS", fails);
   return fails != 0;
