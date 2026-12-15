@@ -109,8 +109,9 @@ same thing (`.github/workflows/radio-relay.yml`) against a pinned blowfang commi
 
 ### On the bench
 
-#### The K6 alone (passed 2026-12-14, bench report in the project folder,
-`radio-relay/bench/2026-12-14-pigrx-1200-k6.md`)
+#### The K6 alone (passed 2026-12-14)
+
+Bench report in the project folder: `radio-relay/bench/2026-12-14-pigrx-1200-k6.md`.
 
 - Decode, hands-free with the cable in: `mod.run` of `pigrx` on the K6 (the runner builds and
   signs it from a blowfang branch with these files, named as `sources_commit`), then a
