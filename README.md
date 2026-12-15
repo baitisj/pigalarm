@@ -32,7 +32,9 @@ Connect the BME280 to **I2C Port 1** on the 40-pin expansion header (kept separa
 | `SDA` | 17 | `GPIO22` (`CONFIG_PIGALARM_BME280_SDA_GPIO`) |
 | `SDO` | to `GND` or `3V3` | `0x76` (GND) or `0x77` (3V3) |
 
-Pin numbers are from the header pinout in [Waveshare's wiki](https://docs.waveshare.com/ESP32-P4-WIFI6-Touch-LCD-5). GPIO20 isn't broken out on this board, so it can't be used.
+Pin numbers are from the header pinout in [Waveshare's wiki](https://docs.waveshare.com/ESP32-P4-WIFI6-Touch-LCD-5). Holding the board so the header's silkscreen reads `3V3 SDA SCL 2` along the top row: even pins are the top row (pin 2 = `3V3` at the left), odd pins are the bottom row (pin 1 = `5V` at the lower left), and pin 40 (`GND`) is at the upper right. So `SCL` and `SDA` go to the bottom row's 8th and 9th pins from the left, `GND` to the bottom row's 3rd or 10th, and `VCC` to the top row's 1st or 9th. GPIO20 isn't broken out on this board.
+
+The header's own `SDA`/`SCL` pins (4 and 6) are GPIO7/GPIO8, the onboard bus shared with the GT911 touch controller and the ES8311/ES7210 audio chips. PigAlarm keeps the sensor off that bus on purpose, so a bad sensor cable can't freeze the touchscreen.
 
 ## Build & Flash (ESP-IDF v5.4+)
 
