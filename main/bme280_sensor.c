@@ -1,6 +1,7 @@
 #include "bme280_sensor.h"
 
 #include <string.h>
+#include "driver/gpio.h"
 #include "driver/i2c_master.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -128,8 +129,38 @@ static esp_err_t bme280_probe_and_calibrate(void)
     return ESP_OK;
 }
 
+/* Power the sensor from GPIOs when its wires sit on four header pins in a row (Kconfig) */
+static void bme280_power_pins(void)
+{
+    const int pins[2] = {
+        CONFIG_PIGALARM_BME280_PWR_GPIO,
+        CONFIG_PIGALARM_BME280_GND_GPIO,
+    };
+    bool any = false;
+    for (int i = 0; i < 2; i++) {
+        if (pins[i] < 0) {
+            continue;
+        }
+        gpio_config_t io = {
+            .pin_bit_mask = 1ULL << pins[i],
+            .mode = GPIO_MODE_OUTPUT,
+        };
+        gpio_config(&io);
+        gpio_set_drive_capability((gpio_num_t)pins[i], GPIO_DRIVE_CAP_3);
+        gpio_set_level((gpio_num_t)pins[i], i == 0 ? 1 : 0);
+        any = true;
+    }
+    if (any) {
+        ESP_LOGI(TAG, "BME280 power from GPIOs: VCC=%d, GND=%d (-1 = header pin)",
+                 CONFIG_PIGALARM_BME280_PWR_GPIO, CONFIG_PIGALARM_BME280_GND_GPIO);
+        vTaskDelay(pdMS_TO_TICKS(10));      /* BME280 start-up is 2 ms */
+    }
+}
+
 esp_err_t bme280_sensor_init(void)
 {
+    bme280_power_pins();
+
     i2c_master_bus_config_t bus_cfg = {
         .clk_source = I2C_CLK_SRC_DEFAULT,
         .i2c_port = CONFIG_PIGALARM_BME280_I2C_PORT,

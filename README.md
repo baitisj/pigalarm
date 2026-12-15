@@ -24,15 +24,17 @@ Internally, all measurements, thresholds, trend buffers, NVS storage, and BLE co
 
 Connect the BME280 to **I2C Port 1** on the 40-pin expansion header (kept separate from the onboard GT911 touch & ES8311 audio I2C bus on `GPIO7`/`GPIO8` so a sensor cable fault cannot freeze the touchscreen):
 
-| BME280 Pin | 40-pin header pin | Signal (default Kconfig) |
+The sensor's four wires go on four pins in a row, so one 4-pin connector fits (default Kconfig):
+
+| BME280 Pin | 40-pin header pin | Signal |
 | --- | --- | --- |
 | `VCC` | 18 | `3V3` |
-| `GND` | 19 | `GND` |
-| `SCL` | 15 | `GPIO21` (`CONFIG_PIGALARM_BME280_SCL_GPIO`) |
-| `SDA` | 17 | `GPIO22` (`CONFIG_PIGALARM_BME280_SDA_GPIO`) |
-| `SDO` | to `GND` or `3V3` | `0x76` (GND) or `0x77` (3V3) |
+| `GND` | 20 | `GPIO29`, held low by the firmware (`CONFIG_PIGALARM_BME280_GND_GPIO`) |
+| `SCL` | 22 | `GPIO30` (`CONFIG_PIGALARM_BME280_SCL_GPIO`) |
+| `SDA` | 24 | `GPIO31` (`CONFIG_PIGALARM_BME280_SDA_GPIO`) |
+| `SDO` | (on the breakout) to `GND` or `3V3` | `0x76` (GND) or `0x77` (3V3) |
 
-Pin numbers are from the header pinout in [Waveshare's wiki](https://docs.waveshare.com/ESP32-P4-WIFI6-Touch-LCD-5). Holding the board so the header's silkscreen reads `3V3 SDA SCL 2` along the top row: even pins are the top row (pin 2 = `3V3` at the left), odd pins are the bottom row (pin 1 = `5V` at the lower left), and pin 40 (`GND`) is at the upper right. So `SCL` and `SDA` go to the bottom row's 8th and 9th pins from the left, `GND` to the bottom row's 3rd or 10th, and `VCC` to the top row's 1st or 9th. GPIO20 isn't broken out on this board.
+Pin numbers are from the header pinout in [Waveshare's wiki](https://docs.waveshare.com/ESP32-P4-WIFI6-Touch-LCD-5). The top row's silkscreen reads `3V3 SDA SCL 2 ...` from the left (even pins, pin 2 at the left; pin 1 = `5V` is at the lower left), and further along it reads `3V3 29 30 31 GND` (pins 18 to 26). The sensor plugs into the first four of those, so its ground comes from GPIO29; a BME280 draws about 1 mA, well within a GPIO's drive. To use the real `GND` (pin 26) instead, run a separate wire there and set `CONFIG_PIGALARM_BME280_GND_GPIO` to -1. GPIO29-31 aren't strapping pins and the Waveshare BSP doesn't use them. GPIO20 isn't broken out on this board.
 
 The header's own `SDA`/`SCL` pins (4 and 6) are GPIO7/GPIO8, the onboard bus shared with the GT911 touch controller and the ES8311/ES7210 audio chips. PigAlarm keeps the sensor off that bus on purpose, so a bad sensor cable can't freeze the touchscreen.
 
