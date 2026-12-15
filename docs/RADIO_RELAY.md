@@ -91,6 +91,14 @@ samples). A newer alarm takes over the ring, and a CLEAR or LINK OK shows on the
 `RINGING: ...` on the small line while the alarm rings on. Each over carries its packet twice,
 and the second copy (same sequence number) is ignored.
 
+**Resident build for carrying the K6** (`-D PIG_STAY=1`, Jeff 2026-12-15: "make that module stay
+running until we use the Menu to select a different Module"). It has no time limit, and no other
+key ends it, however long it is held. Only MENU does, and only when no alarm is ringing. The bottom
+line says `MENU TWICE: MODULES`: the first MENU ends PIGALARM, and the second opens the module
+list. Installed in a library slot (`k6_upload.py --install N`), it is the PIGALARM row of that
+list. A power cycle still boots into EXPLORE, so pick PIGALARM from MENU again afterwards; to
+start it by itself at power-on, the K6 core needs a change.
+
 The big letters are a 5x7 font drawn at twice its size (10 characters a line) in the screen's
 bitmap area. Temperatures arrive in °C and show in the unit the P4's screen uses (`U=F` or
 `U=C`; °C when there is none), to a tenth of a degree. * and # are read straight from the keypad

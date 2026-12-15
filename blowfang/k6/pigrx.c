@@ -60,6 +60,10 @@
    Returns the alerts rung, -4 (TIM1 already running: something else is playing), -8 (scratch
    too small). Ends after PIG_SECONDS (10 minutes; 0: never) or when a key is held for a second,
    but never while an alarm rings: it ends once the alarm is silenced and the keys let go.
+   Built -D PIG_STAY=1 it is resident instead (the drive build, Jeff 2026-12-15): it runs until
+   MENU is pressed outside an alarm ("pig menu"), whatever else is pressed and however long, and
+   says "MENU TWICE: MODULES" at the bottom: that MENU ends it, the next one opens the module list.
+   Kept in a library slot (--install N), it is the PIGALARM row of that list.
 
    Build (inside blowfang, with this file, pigmsg.h and wheek.h copied to c/k6/mod/):
      python -m modem.k6 mod pigrx.wav c/k6/mod/pigrx.c --api-level 2 --key-file KEY
@@ -182,6 +186,15 @@ K6_MODULE_NAME("PIGALARM");
 #ifndef PIG_HOLD_MS
 #define PIG_HOLD_MS 1000        /* a key held this long outside an alarm ends the module */
 #endif
+#ifndef PIG_STAY
+#define PIG_STAY 0              /* 1: resident (Jeff, 2026-12-15: "make that module stay running until
+                                   we use the Menu to select a different Module"): no PIG_SECONDS, and
+                                   other keys never end it; only MENU does (not while an alarm rings),
+                                   so the next MENU opens the module list */
+#endif
+#ifndef PIG_MENU_MS
+#define PIG_MENU_MS 100         /* PIG_STAY: how long MENU is held to end it */
+#endif
 
 /* FD6818 registers (BK4819 numbering) and values, as minilink.c */
 #define R_IRQ 0x02
@@ -216,6 +229,7 @@ K6_MODULE_NAME("PIGALARM");
 #define BACKLIGHT (1u << 7)         /* PF7: the display's backlight (Aura's board/lcd.rs), high = on */
 #define ROW_STAR (1u << 10)         /* PB10: the keypad row of 1 2 * 3 */
 #define ROW_HASH (1u << 0)          /* PB0: the keypad row of 7 8 # 9 */
+#define ROW_MENU (1u << 11)         /* PB11: the keypad row of MENU UP EXIT DOWN, MENU on PC13 */
 #define TIM1 0x40012C00u
 #define TIM_CR1 (TIM1 + 0x00)
 #define TIM_DIER (TIM1 + 0x0C)
@@ -452,6 +466,14 @@ static unsigned keys(const k6_api_t *api) {
   return k;
 }
 
+#if PIG_STAY
+/* MENU (row PB11, column PC13), straight from the keypad; 0 while a side key is down */
+static int menu_down(const k6_api_t *api) {
+  if (cols()) return 0;
+  return (int)(row(api, ROW_MENU) & 1);
+}
+#endif
+
 /* the silencing: * held PIG_QUIET_MS, then # held PIG_QUIET_MS. 1 once it is done */
 static int quiet(pig_t *c, uint32_t now) {
   unsigned k = keys(c->api), want = c->step ? K_HASH : K_STAR;
@@ -539,7 +561,7 @@ static void screen(pig_t *c) {
   big_line(c->bm, 0, c->big[0]);
   big_line(c->bm, 15, c->big[1]);
   api->lcd_wf(c->bm, KM_WF_ROWS, 0);
-  api->lcd_text(5, !c->alarm ? "HOLD A KEY: END" : c->step ? "NOW HOLD # FOR 3S" : "HOLD * 3S, THEN # 3S");
+  api->lcd_text(5, !c->alarm ? (PIG_STAY ? "MENU TWICE: MODULES" : "HOLD A KEY: END") : c->step ? "NOW HOLD # FOR 3S" : "HOLD * 3S, THEN # 3S");
   api->lcd_flush();
 }
 
@@ -853,11 +875,20 @@ __attribute__((noinline)) static int run(const k6_api_t *api, pig_t *c) {
   *put(c->small, "RX 00  RINGS 00") = 0;
   screen(c);
   t0 = api->ms();
-  while (!PIG_SECONDS || api->ms() - t0 < PIG_SECONDS * 1000u) {
-    if (api->key_down()) {
+  while (PIG_STAY || !PIG_SECONDS || api->ms() - t0 < PIG_SECONDS * 1000u) {
+    if (api->key_down()) {          /* (also runs the backlight's idle time) */
       if (c->release) held = 0;     /* the keys that silenced an alarm: let go first */
+#if PIG_STAY
+      else if (!menu_down(api)) held = 0;   /* resident: only MENU ends it */
+      else if (!held) held = 1, held_t = api->ms();
+      else if (api->ms() - held_t >= PIG_MENU_MS) {
+        say(c, put(c->ln, "pig menu"));
+        break;
+      }
+#else
       else if (!held) held = 1, held_t = api->ms();
       else if (api->ms() - held_t >= PIG_HOLD_MS) break;
+#endif
     } else {
       held = 0, c->release = 0;
     }

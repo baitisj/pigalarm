@@ -15,6 +15,8 @@ of TIM1, with the far end sending what the UV-5R Mini relay (pigalarm's mini/pig
   - the over's second copy (same sequence number) is not taken again; a new one is;
   - a link packet that is not an alert (a K6 BEACON, an echo) is said and not rung;
   - the module never keys the transmitter;
+  - the resident build (-D PIG_STAY=1, Jeff 2026-12-15) runs past PIG_SECONDS and through any
+    other key held, and ends only on MENU outside an alarm;
   - -D PIG_HZ elsewhere (2 m, for the cross-band repeater later) tunes there;
   - the bench's armed build (-D PIG_ARM=1) waits for a key, sends its AG7EW cue, then listens,
     and without a go it never keys and never listens.
@@ -36,7 +38,8 @@ from test_k6_minilink import DATA, ECHO, frame  # noqa: E402
 
 TIM1, RCC, GPIOA, GPIOC, GPIOF = 0x40012C00, 0x40021000, 0x48000000, 0x48000800, 0x48001400
 SPK, LIGHT, BACKLIGHT = 1 << 2, 1 << 7, 1 << 7
-ROW = {"*": 1 << 10, "#": 1 << 0}                # the keypad rows of * (PB10) and # (PB0), column PF6
+ROW = {"*": 1 << 10, "#": 1 << 0, "M": 1 << 11}  # the keypad rows of * (PB10) and # (PB0), column PF6,
+                                                 # and MENU (PB11), column PC13
 SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "c", "k6", "mod", "pigrx.c")
 
 
@@ -127,14 +130,18 @@ class Board:
     def pb_idr(self, st):
         return 0x10 | 1 << 14                      # PB4 (a row) and PB14 (Side 2 up) high
 
+    def held(self, keys, st):
+        return any(a <= st["us"] < b and k in keys and ROW[k] in self.rows_low for a, b, k in self.keypad)
+
     def gpioc_r(self, uc, off, size, st):
-        return 1 << 13 | 1 << 14 if off == 0x10 else 0   # Side 1 up, no column low
+        if off != 0x10:
+            return 0
+        return (0 if self.held("M", st) else 1 << 13) | 1 << 14   # Side 1 up; MENU on PC13
 
     def gpiof_r(self, uc, off, size, st):
         if off != 0x10:
             return 0
-        low = any(a <= st["us"] < b and ROW[k] in self.rows_low for a, b, k in self.keypad)
-        return 0 if low else 1 << 6
+        return 0 if self.held("*#", st) else 1 << 6
 
     def gpiof_w(self, uc, off, size, value, st):
         assert off in (0x18, 0x28) and value == BACKLIGHT, (hex(off), value)
@@ -168,8 +175,8 @@ LAST = {}
 
 
 def play(air, keys=(), keypad=(), rx_hz=440_850_000, level=7, settings=None, read_us=20, **defs):
-    """keys: spans while the core says a key is down; keypad: (from_s, to_s, "*" | "#") held on the
-    matrix (also a key down for the core)"""
+    """keys: spans while the core says a key is down; keypad: (from_s, to_s, "*" | "#" | "M") held on
+    the matrix (also a key down for the core; M is MENU)"""
     code, entry = build("pigrx", **defs)
     board, tx, led, tunes, lcd = Board(), {}, [], [], {} if level >= 6 else None
     board.keypad = [(int(a * 1e6), int(b * 1e6), k) for a, b, k in keypad]
@@ -538,3 +545,30 @@ def test_armed_without_a_go_never_keys_or_listens():
         "ARM no via=timeout",
     ], said
     assert "log" not in tx and not board.spans("spk")
+
+
+@need_clang
+def test_stay_ends_only_on_menu():
+    """-D PIG_STAY=1: past PIG_SECONDS, through MENU while ringing and * held a long time, still
+    listening; MENU outside an alarm ends it"""
+    air = LinkAir([(2_000_000, pig(1, b"ALERT TEMP=1.20 THRESH=2.00 U=F"), False),
+                   (24_000_000, pig(2, b"CLEAR TEMP=3.00 U=F"), False)])
+    keypad = [(5, 5.5, "M")]                     # MENU while it rings: no end
+    keypad += quiet_keys(8)                      # silenced at ~15.1 s
+    keypad += [(17, 21, "*")]                    # another key held 4 s: no end
+    keypad += [(34, 34.5, "M")]                  # MENU: the end
+    ret, said, board, tx, *_ = play(air, keypad=keypad, PIG_SECONDS=5, PIG_STAY=1)
+    assert "pig ring CLEAR" in said, said        # still listening at 24 s, past PIG_SECONDS
+    assert said[-2:] == ["pig menu", "pig end rx=02 rings=02 bad=00"], said
+    assert ret == 2 and "log" not in tx and not board.rows_low
+    frames = LAST["lcd"]["frames"]
+    assert frames[0]["text"][5] == "MENU TWICE: MODULES", frames[0]["text"]
+    assert any(f["text"][5] == "HOLD * 3S, THEN # 3S" for f in frames)
+
+
+@need_clang
+def test_menu_in_the_plain_build_is_any_key():
+    """without PIG_STAY, MENU is a key like any other: held a second, it ends the module"""
+    air = LinkAir([])
+    ret, said, *_ = play(air, keypad=[(3, 4.5, "M")], PIG_SECONDS=20)
+    assert "pig menu" not in said and said[-1] == "pig end rx=00 rings=00 bad=00", said
