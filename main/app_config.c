@@ -12,15 +12,38 @@ static const char *NVS_NAMESPACE = "pigalarm";
 static const char *KEY_THRESH_DECIC = "thresh_dc";
 static const char *KEY_UNIT_MODE = "unit_mode";
 static const char *KEY_SAVER_S = "saver_s";
+static const char *KEY_BRIGHT = "bright";
+static const char *KEY_BOOTS = "boots";
 
 static SemaphoreHandle_t s_lock = NULL;
 static pigalarm_settings_t s_settings = {
     .threshold_decic = CONFIG_PIGALARM_DEFAULT_THRESHOLD_DECIC,
     .hysteresis_decic = CONFIG_PIGALARM_HYSTERESIS_DECIC,
     .realert_min = CONFIG_PIGALARM_REALERT_INTERVAL_MIN,
+#if CONFIG_PIGALARM_DEFAULT_UNIT_FREEDOM
+    .unit_mode = UNIT_MODE_FREEDOM,
+#else
     .unit_mode = UNIT_MODE_MKS,
+#endif
     .screensaver_s = CONFIG_PIGALARM_SCREENSAVER_SEC,
+    .brightness_pct = CONFIG_PIGALARM_BRIGHTNESS_PCT,
+    .boot_count = 0,
 };
+
+/* Write one value and commit, under the settings' own namespace */
+static esp_err_t save_u8(const char *key, uint8_t v)
+{
+    nvs_handle_t nvs;
+    esp_err_t err = nvs_open(NVS_NAMESPACE, NVS_READWRITE, &nvs);
+    if (err == ESP_OK) {
+        err = nvs_set_u8(nvs, key, v);
+        if (err == ESP_OK) {
+            err = nvs_commit(nvs);
+        }
+        nvs_close(nvs);
+    }
+    return err;
+}
 
 esp_err_t app_config_init(void)
 {
@@ -55,15 +78,38 @@ esp_err_t app_config_init(void)
         if (nvs_get_u16(nvs, KEY_SAVER_S, &val_u16) == ESP_OK && val_u16 <= 3600) {
             s_settings.screensaver_s = val_u16;
         }
+        if (nvs_get_u8(nvs, KEY_BRIGHT, &val_u8) == ESP_OK &&
+            val_u8 >= PIGALARM_BRIGHTNESS_MIN_PCT && val_u8 <= PIGALARM_BRIGHTNESS_MAX_PCT) {
+            s_settings.brightness_pct = val_u8;
+        }
+        uint32_t val_u32 = 0;
+        if (nvs_get_u32(nvs, KEY_BOOTS, &val_u32) == ESP_OK) {
+            s_settings.boot_count = val_u32;
+        }
         nvs_close(nvs);
     }
 
-    ESP_LOGI(TAG, "Loaded settings: threshold=%.1f C, hysteresis=%.1f C, realert=%lu min, unit=%s, screen saver=%u s",
+    /* Count this boot, so a reboot shows in the log whether NVS kept what was written */
+    s_settings.boot_count++;
+    esp_err_t boot_err = ESP_FAIL;
+    if (nvs_open(NVS_NAMESPACE, NVS_READWRITE, &nvs) == ESP_OK) {
+        boot_err = nvs_set_u32(nvs, KEY_BOOTS, s_settings.boot_count);
+        if (boot_err == ESP_OK) {
+            boot_err = nvs_commit(nvs);
+        }
+        nvs_close(nvs);
+    }
+
+    ESP_LOGI(TAG, "Loaded settings: boot=%lu (%s), threshold=%.1f C, hysteresis=%.1f C, realert=%lu min, "
+             "unit=%s, screen saver=%u s, brightness=%u%%",
+             (unsigned long)s_settings.boot_count,
+             esp_err_to_name(boot_err),
              decic_to_c(s_settings.threshold_decic),
              decic_to_c(s_settings.hysteresis_decic),
              (unsigned long)s_settings.realert_min,
              s_settings.unit_mode == UNIT_MODE_FREEDOM ? "F" : "C",
-             (unsigned)s_settings.screensaver_s);
+             (unsigned)s_settings.screensaver_s,
+             (unsigned)s_settings.brightness_pct);
     return ESP_OK;
 }
 
@@ -120,15 +166,7 @@ esp_err_t app_config_set_unit_mode(pigalarm_unit_mode_t mode)
         xSemaphoreGive(s_lock);
     }
 
-    nvs_handle_t nvs;
-    esp_err_t err = nvs_open(NVS_NAMESPACE, NVS_READWRITE, &nvs);
-    if (err == ESP_OK) {
-        err = nvs_set_u8(nvs, KEY_UNIT_MODE, (uint8_t)mode);
-        if (err == ESP_OK) {
-            err = nvs_commit(nvs);
-        }
-        nvs_close(nvs);
-    }
+    esp_err_t err = save_u8(KEY_UNIT_MODE, (uint8_t)mode);
     ESP_LOGI(TAG, "Saved unit mode: %s (err=%s)",
              mode == UNIT_MODE_FREEDOM ? "FREEDOM (F)" : "MKS (C)",
              esp_err_to_name(err));
@@ -158,5 +196,25 @@ esp_err_t app_config_set_screensaver_s(uint16_t seconds)
         nvs_close(nvs);
     }
     ESP_LOGI(TAG, "Saved screen saver: %u s (err=%s)", (unsigned)seconds, esp_err_to_name(err));
+    return err;
+}
+
+esp_err_t app_config_set_brightness_pct(uint8_t percent)
+{
+    if (percent < PIGALARM_BRIGHTNESS_MIN_PCT) {
+        percent = PIGALARM_BRIGHTNESS_MIN_PCT;
+    } else if (percent > PIGALARM_BRIGHTNESS_MAX_PCT) {
+        percent = PIGALARM_BRIGHTNESS_MAX_PCT;
+    }
+    if (s_lock) {
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+    }
+    s_settings.brightness_pct = percent;
+    if (s_lock) {
+        xSemaphoreGive(s_lock);
+    }
+
+    esp_err_t err = save_u8(KEY_BRIGHT, percent);
+    ESP_LOGI(TAG, "Saved brightness: %u%% (err=%s)", (unsigned)percent, esp_err_to_name(err));
     return err;
 }

@@ -53,18 +53,46 @@ static lv_obj_t *s_lbl_unit = NULL;
  * screen; a tap on it wakes the screen without reaching the button underneath. An alarm that is
  * active and not silenced, or any new alert, wakes it and keeps it on. */
 static const char *TAG = "ui";
-static const uint16_t SAVER_STEPS_S[] = {
-    120,
-    600,
-    0,
-};
-static lv_obj_t *s_btn_saver = NULL;
-static lv_obj_t *s_lbl_saver = NULL;
 static lv_obj_t *s_saver_layer = NULL;
 static bool s_saving = false;
 static uint32_t s_seen_alert_count = 0;
 
+/* Settings screen: brightness, screen saver and units, each saved in NVS as it changes */
+static const uint16_t SAVER_CHOICES_S[] = {
+    60,
+    120,
+    300,
+    600,
+    0,
+};
+static const char *SAVER_MAP[] = {
+    "1 min",
+    "2 min",
+    "5 min",
+    "10 min",
+    "Never",
+    "",
+};
+static const char *UNIT_MAP[] = {
+    "°C",
+    "°F",
+    "",
+};
+static lv_obj_t *s_settings = NULL;
+static lv_obj_t *s_slider_bright = NULL;
+static lv_obj_t *s_lbl_bright = NULL;
+static lv_obj_t *s_btnm_saver = NULL;
+static lv_obj_t *s_btnm_unit = NULL;
+static lv_obj_t *s_lbl_settings_note = NULL;
+
 static void ui_refresh(lv_timer_t *timer);
+
+static void settings_close(void)
+{
+    if (s_settings) {
+        lv_obj_add_flag(s_settings, LV_OBJ_FLAG_HIDDEN);
+    }
+}
 
 static void saver_wake(const char *why)
 {
@@ -74,13 +102,16 @@ static void saver_wake(const char *why)
     }
     s_saving = false;
     lv_obj_add_flag(s_saver_layer, LV_OBJ_FLAG_HIDDEN);
-    esp_err_t err = bsp_display_backlight_on();
-    ESP_LOGI(TAG, "Screen on (%s); backlight on: %s", why, esp_err_to_name(err));
+    pigalarm_settings_t cfg;
+    app_config_get(&cfg);
+    esp_err_t err = bsp_display_brightness_set(cfg.brightness_pct);
+    ESP_LOGI(TAG, "Screen on (%s); backlight %u%%: %s", why, (unsigned)cfg.brightness_pct, esp_err_to_name(err));
 }
 
 static void saver_sleep(uint16_t idle_s)
 {
     s_saving = true;
+    settings_close();
     lv_obj_remove_flag(s_saver_layer, LV_OBJ_FLAG_HIDDEN);
     lv_obj_move_foreground(s_saver_layer);
     esp_err_t err = bsp_display_backlight_off();
@@ -93,40 +124,11 @@ static void on_saver_tap(lv_event_t *e)
     saver_wake("tap");
 }
 
-static void saver_label(uint16_t seconds)
-{
-    char buf[40];
-    if (seconds == 0) {
-        snprintf(buf, sizeof(buf), "SCREEN\nALWAYS ON");
-    } else if (seconds % 60 == 0) {
-        snprintf(buf, sizeof(buf), "SCREEN OFF\nAFTER %u MIN", (unsigned)(seconds / 60));
-    } else {
-        snprintf(buf, sizeof(buf), "SCREEN OFF\nAFTER %u S", (unsigned)seconds);
-    }
-    lv_label_set_text(s_lbl_saver, buf);
-}
-
-static void on_cycle_saver(lv_event_t *e)
-{
-    (void)e;
-    pigalarm_settings_t cfg;
-    app_config_get(&cfg);
-    size_t n = sizeof(SAVER_STEPS_S) / sizeof(SAVER_STEPS_S[0]);
-    size_t next = 0;
-    for (size_t i = 0; i < n; i++) {
-        if (SAVER_STEPS_S[i] == cfg.screensaver_s) {
-            next = (i + 1) % n;
-            break;
-        }
-    }
-    app_config_set_screensaver_s(SAVER_STEPS_S[next]);
-    saver_label(SAVER_STEPS_S[next]);
-}
-
 static void saver_tick(const pigalarm_settings_t *cfg, const alert_snapshot_t *snap)
 {
     if (snap->alert_count != s_seen_alert_count) {
         s_seen_alert_count = snap->alert_count;
+        settings_close();
         saver_wake("new alert");
     }
     if (snap->state != ALERT_STATE_NORMAL && !snap->silenced) {
@@ -137,6 +139,89 @@ static void saver_tick(const pigalarm_settings_t *cfg, const alert_snapshot_t *s
         lv_display_get_inactive_time(NULL) >= (uint32_t)cfg->screensaver_s * 1000u) {
         saver_sleep(cfg->screensaver_s);
     }
+}
+
+static void bright_label(int32_t pct)
+{
+    char buf[16];
+    snprintf(buf, sizeof(buf), "%d %%", (int)pct);
+    lv_label_set_text(s_lbl_bright, buf);
+}
+
+static void on_bright_changed(lv_event_t *e)
+{
+    (void)e;
+    int32_t v = lv_slider_get_value(s_slider_bright);
+    bright_label(v);
+    bsp_display_brightness_set((int)v);     /* live while dragging; saved on release */
+}
+
+static void on_bright_released(lv_event_t *e)
+{
+    (void)e;
+    app_config_set_brightness_pct((uint8_t)lv_slider_get_value(s_slider_bright));
+}
+
+static void on_saver_choice(lv_event_t *e)
+{
+    (void)e;
+    uint32_t i = lv_buttonmatrix_get_selected_button(s_btnm_saver);
+    if (i < sizeof(SAVER_CHOICES_S) / sizeof(SAVER_CHOICES_S[0])) {
+        app_config_set_screensaver_s(SAVER_CHOICES_S[i]);
+    }
+}
+
+static void on_unit_choice(lv_event_t *e)
+{
+    (void)e;
+    uint32_t i = lv_buttonmatrix_get_selected_button(s_btnm_unit);
+    if (i <= 1) {
+        app_config_set_unit_mode(i == 1 ? UNIT_MODE_FREEDOM : UNIT_MODE_MKS);
+        ui_refresh(NULL);
+    }
+}
+
+/* Bring the Settings screen's controls in line with the saved settings, then show it */
+static void on_open_settings(lv_event_t *e)
+{
+    (void)e;
+    pigalarm_settings_t cfg;
+    app_config_get(&cfg);
+
+    lv_slider_set_value(s_slider_bright, cfg.brightness_pct, LV_ANIM_OFF);
+    bright_label(cfg.brightness_pct);
+
+    size_t n = sizeof(SAVER_CHOICES_S) / sizeof(SAVER_CHOICES_S[0]);
+    for (size_t i = 0; i < n; i++) {
+        if (SAVER_CHOICES_S[i] == cfg.screensaver_s) {
+            lv_buttonmatrix_set_button_ctrl(s_btnm_saver, i, LV_BUTTONMATRIX_CTRL_CHECKED);
+        } else {
+            lv_buttonmatrix_clear_button_ctrl(s_btnm_saver, i, LV_BUTTONMATRIX_CTRL_CHECKED);
+        }
+    }
+    if (cfg.unit_mode == UNIT_MODE_FREEDOM) {
+        lv_buttonmatrix_set_button_ctrl(s_btnm_unit, 1, LV_BUTTONMATRIX_CTRL_CHECKED);
+        lv_buttonmatrix_clear_button_ctrl(s_btnm_unit, 0, LV_BUTTONMATRIX_CTRL_CHECKED);
+    } else {
+        lv_buttonmatrix_set_button_ctrl(s_btnm_unit, 0, LV_BUTTONMATRIX_CTRL_CHECKED);
+        lv_buttonmatrix_clear_button_ctrl(s_btnm_unit, 1, LV_BUTTONMATRIX_CTRL_CHECKED);
+    }
+
+    char buf[128];
+    snprintf(buf, sizeof(buf),
+             "Settings are saved on the device as you change them\n"
+             "and kept through restarts. Boot #%lu.",
+             (unsigned long)cfg.boot_count);
+    lv_label_set_text(s_lbl_settings_note, buf);
+
+    lv_obj_remove_flag(s_settings, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(s_settings);
+}
+
+static void on_close_settings(lv_event_t *e)
+{
+    (void)e;
+    settings_close();
 }
 
 static float display_temp(float temp_c, pigalarm_unit_mode_t mode)
@@ -188,13 +273,28 @@ static void set_badge_status(lv_obj_t *badge, bool ok, lv_color_t fail_color)
     lv_obj_set_style_bg_color(badge, ok ? COL_OK : fail_color, 0);
 }
 
+/* Next threshold one step down (dir -1) or up (+1): whole degrees F when showing F, otherwise
+ * the next multiple of 0.5 C. Stored in tenths of a degree C either way. */
+static int32_t thresh_step(const pigalarm_settings_t *cfg, int dir)
+{
+    if (cfg->unit_mode == UNIT_MODE_FREEDOM) {
+        long f = lroundf(c_to_f(decic_to_c(cfg->threshold_decic))) + dir;
+        return (int32_t)lroundf(f_to_c((float)f) * 10.0f);
+    }
+    int32_t t = cfg->threshold_decic;
+    int32_t below = (t >= 0) ? (t / 5) * 5 : -(((-t) + 4) / 5) * 5;    /* floor to a multiple of 5 */
+    if (dir > 0) {
+        return below + 5;
+    }
+    return (below == t) ? t - 5 : below;
+}
+
 static void on_thresh_minus(lv_event_t *e)
 {
     (void)e;
     pigalarm_settings_t cfg;
     app_config_get(&cfg);
-    /* Step by 0.5 C internally (MKS) */
-    app_config_set_threshold_decic(cfg.threshold_decic - 5);
+    app_config_set_threshold_decic(thresh_step(&cfg, -1));
     ui_refresh(NULL);
 }
 
@@ -203,7 +303,7 @@ static void on_thresh_plus(lv_event_t *e)
     (void)e;
     pigalarm_settings_t cfg;
     app_config_get(&cfg);
-    app_config_set_threshold_decic(cfg.threshold_decic + 5);
+    app_config_set_threshold_decic(thresh_step(&cfg, +1));
     ui_refresh(NULL);
 }
 
@@ -302,7 +402,11 @@ static void ui_refresh(lv_timer_t *timer)
     lv_label_set_text(s_lbl_event, snap.last_event_msg);
 
     /* Threshold card */
-    snprintf(buf, sizeof(buf), "%.1f %s", display_temp(thresh_c, mode), u);
+    if (mode == UNIT_MODE_FREEDOM) {
+        snprintf(buf, sizeof(buf), "%ld %s", lroundf(c_to_f(thresh_c)), u);
+    } else {
+        snprintf(buf, sizeof(buf), "%.1f %s", thresh_c, u);
+    }
     lv_label_set_text(s_lbl_thresh, buf);
     snprintf(buf, sizeof(buf), "Clears at %.1f %s  |  Re-alert every %lu min",
              display_temp(clear_c, mode), u, (unsigned long)cfg.realert_min);
@@ -372,6 +476,108 @@ static void ui_refresh(lv_timer_t *timer)
 
     snprintf(buf, sizeof(buf), "%.0f..%.0f %s", min_v, max_v, u);
     lv_label_set_text(s_lbl_chart_range, buf);
+}
+
+static lv_obj_t *create_card_title(lv_obj_t *card, const char *text)
+{
+    lv_obj_t *lbl = lv_label_create(card);
+    lv_label_set_text(lbl, text);
+    lv_obj_set_style_text_font(lbl, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_text_color(lbl, COL_MUTED, 0);
+    lv_obj_align(lbl, LV_ALIGN_TOP_LEFT, 0, 0);
+    return lbl;
+}
+
+static lv_obj_t *create_choice(lv_obj_t *card, const char **map, lv_event_cb_t cb)
+{
+    lv_obj_t *m = lv_buttonmatrix_create(card);
+    lv_buttonmatrix_set_map(m, map);
+    lv_buttonmatrix_set_button_ctrl_all(m, LV_BUTTONMATRIX_CTRL_CHECKABLE);
+    lv_buttonmatrix_set_one_checked(m, true);
+    lv_obj_set_size(m, 632, 100);
+    lv_obj_align(m, LV_ALIGN_BOTTOM_MID, 0, 0);
+    lv_obj_set_style_bg_opa(m, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(m, 0, 0);
+    lv_obj_set_style_pad_all(m, 0, 0);
+    lv_obj_set_style_pad_column(m, 10, 0);
+    lv_obj_set_style_text_font(m, &lv_font_montserrat_24, LV_PART_ITEMS);
+    lv_obj_set_style_text_color(m, COL_TEXT, LV_PART_ITEMS);
+    lv_obj_set_style_bg_color(m, COL_BTN_DARK, LV_PART_ITEMS);
+    lv_obj_set_style_bg_color(m, COL_BTN, LV_PART_ITEMS | LV_STATE_CHECKED);
+    lv_obj_set_style_radius(m, 14, LV_PART_ITEMS);
+    lv_obj_add_event_cb(m, cb, LV_EVENT_VALUE_CHANGED, NULL);
+    return m;
+}
+
+/* The Settings screen: a full-screen panel over the dashboard, hidden until SETTINGS is tapped */
+static void settings_create(lv_obj_t *scr)
+{
+    s_settings = lv_obj_create(scr);
+    lv_obj_remove_style_all(s_settings);
+    lv_obj_set_size(s_settings, LV_PCT(100), LV_PCT(100));
+    lv_obj_set_style_bg_color(s_settings, COL_BG, 0);
+    lv_obj_set_style_bg_opa(s_settings, LV_OPA_COVER, 0);
+    lv_obj_add_flag(s_settings, LV_OBJ_FLAG_CLICKABLE);    /* taps don't fall through */
+    lv_obj_remove_flag(s_settings, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(s_settings, LV_OBJ_FLAG_HIDDEN);
+
+    lv_obj_t *title = lv_label_create(s_settings);
+    lv_label_set_text(title, LV_SYMBOL_SETTINGS "  SETTINGS");
+    lv_obj_set_style_text_color(title, COL_TEXT, 0);
+    lv_obj_set_style_text_font(title, &lv_font_montserrat_28, 0);
+    lv_obj_set_pos(title, 24, 36);
+
+    lv_obj_t *btn_done = lv_button_create(s_settings);
+    lv_obj_set_size(btn_done, 180, 72);
+    lv_obj_align(btn_done, LV_ALIGN_TOP_RIGHT, -24, 20);
+    lv_obj_set_style_bg_color(btn_done, COL_BTN, 0);
+    lv_obj_set_style_radius(btn_done, 16, 0);
+    lv_obj_add_event_cb(btn_done, on_close_settings, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *lbl_done = lv_label_create(btn_done);
+    lv_label_set_text(lbl_done, "DONE");
+    lv_obj_set_style_text_font(lbl_done, &lv_font_montserrat_24, 0);
+    lv_obj_center(lbl_done);
+
+    /* Brightness */
+    lv_obj_t *card_b = create_card(s_settings, 24, 120, 672, 200);
+    create_card_title(card_b, "SCREEN BRIGHTNESS");
+    s_lbl_bright = lv_label_create(card_b);
+    lv_label_set_text(s_lbl_bright, "");
+    lv_obj_set_style_text_font(s_lbl_bright, &lv_font_montserrat_28, 0);
+    lv_obj_set_style_text_color(s_lbl_bright, COL_TEXT, 0);
+    lv_obj_align(s_lbl_bright, LV_ALIGN_TOP_RIGHT, 0, -4);
+    s_slider_bright = lv_slider_create(card_b);
+    lv_slider_set_range(s_slider_bright, PIGALARM_BRIGHTNESS_MIN_PCT, PIGALARM_BRIGHTNESS_MAX_PCT);
+    lv_obj_set_size(s_slider_bright, 580, 28);
+    lv_obj_align(s_slider_bright, LV_ALIGN_BOTTOM_MID, 0, -30);
+    lv_obj_set_style_bg_color(s_slider_bright, COL_BTN_DARK, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(s_slider_bright, COL_ACCENT, LV_PART_INDICATOR);
+    lv_obj_set_style_bg_color(s_slider_bright, COL_TEXT, LV_PART_KNOB);
+    lv_obj_set_style_pad_all(s_slider_bright, 12, LV_PART_KNOB);
+    lv_obj_add_event_cb(s_slider_bright, on_bright_changed, LV_EVENT_VALUE_CHANGED, NULL);
+    lv_obj_add_event_cb(s_slider_bright, on_bright_released, LV_EVENT_RELEASED, NULL);
+
+    /* Screen saver */
+    lv_obj_t *card_s = create_card(s_settings, 24, 340, 672, 250);
+    create_card_title(card_s, "SCREEN SAVER");
+    lv_obj_t *sub = lv_label_create(card_s);
+    lv_label_set_text(sub, "Screen off when idle. Tap to wake; alarms wake it too.");
+    lv_obj_set_style_text_font(sub, &lv_font_montserrat_18, 0);
+    lv_obj_set_style_text_color(sub, COL_MUTED, 0);
+    lv_obj_align(sub, LV_ALIGN_TOP_LEFT, 0, 36);
+    s_btnm_saver = create_choice(card_s, SAVER_MAP, on_saver_choice);
+
+    /* Units */
+    lv_obj_t *card_u = create_card(s_settings, 24, 610, 672, 200);
+    create_card_title(card_u, "TEMPERATURE UNITS");
+    s_btnm_unit = create_choice(card_u, UNIT_MAP, on_unit_choice);
+
+    s_lbl_settings_note = lv_label_create(s_settings);
+    lv_label_set_text(s_lbl_settings_note, "");
+    lv_obj_set_style_text_font(s_lbl_settings_note, &lv_font_montserrat_18, 0);
+    lv_obj_set_style_text_color(s_lbl_settings_note, COL_MUTED, 0);
+    lv_obj_set_style_text_align(s_lbl_settings_note, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(s_lbl_settings_note, LV_ALIGN_TOP_MID, 0, 840);
 }
 
 void ui_main_init(void)
@@ -492,7 +698,7 @@ void ui_main_init(void)
     lv_obj_center(lbl_p);
 
     s_lbl_thresh = lv_label_create(card_thresh);
-    lv_label_set_text(s_lbl_thresh, "2.0 °C");
+    lv_label_set_text(s_lbl_thresh, "");
     lv_obj_set_style_text_font(s_lbl_thresh, &lv_font_montserrat_36, 0);
     lv_obj_set_style_text_color(s_lbl_thresh, COL_TEXT, 0);
     lv_obj_align(s_lbl_thresh, LV_ALIGN_CENTER, 0, 4);
@@ -549,25 +755,22 @@ void ui_main_init(void)
     lv_obj_set_style_text_font(s_lbl_unit, &lv_font_montserrat_28, 0);
     lv_obj_set_style_text_color(s_lbl_unit, COL_TEXT, 0);
 
-    /* ---- Lower-Right Screen Saver Button (cycles 2 min, 10 min, always on) ---- */
-    s_btn_saver = lv_button_create(scr);
-    lv_obj_set_size(s_btn_saver, 232, 80);
-    lv_obj_align(s_btn_saver, LV_ALIGN_BOTTOM_RIGHT, -24, -24);
-    lv_obj_set_style_bg_color(s_btn_saver, COL_CARD, 0);
-    lv_obj_set_style_border_color(s_btn_saver, COL_CARD_BORDER, 0);
-    lv_obj_set_style_border_width(s_btn_saver, 2, 0);
-    lv_obj_set_style_radius(s_btn_saver, 18, 0);
-    lv_obj_add_event_cb(s_btn_saver, on_cycle_saver, LV_EVENT_CLICKED, NULL);
-    s_lbl_saver = lv_label_create(s_btn_saver);
-    lv_obj_set_style_text_font(s_lbl_saver, &lv_font_montserrat_18, 0);
-    lv_obj_set_style_text_color(s_lbl_saver, COL_TEXT, 0);
-    lv_obj_set_style_text_align(s_lbl_saver, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_center(s_lbl_saver);
-    {
-        pigalarm_settings_t cfg;
-        app_config_get(&cfg);
-        saver_label(cfg.screensaver_s);
-    }
+    /* ---- Lower-Right Settings Button ---- */
+    lv_obj_t *btn_settings = lv_button_create(scr);
+    lv_obj_set_size(btn_settings, 232, 80);
+    lv_obj_align(btn_settings, LV_ALIGN_BOTTOM_RIGHT, -24, -24);
+    lv_obj_set_style_bg_color(btn_settings, COL_CARD, 0);
+    lv_obj_set_style_border_color(btn_settings, COL_CARD_BORDER, 0);
+    lv_obj_set_style_border_width(btn_settings, 2, 0);
+    lv_obj_set_style_radius(btn_settings, 18, 0);
+    lv_obj_add_event_cb(btn_settings, on_open_settings, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *lbl_settings = lv_label_create(btn_settings);
+    lv_label_set_text(lbl_settings, LV_SYMBOL_SETTINGS "  SETTINGS");
+    lv_obj_set_style_text_font(lbl_settings, &lv_font_montserrat_22, 0);
+    lv_obj_set_style_text_color(lbl_settings, COL_TEXT, 0);
+    lv_obj_center(lbl_settings);
+
+    settings_create(scr);
 
     /* The screen saver's black layer, above everything, catching the waking tap */
     s_saver_layer = lv_obj_create(lv_layer_top());

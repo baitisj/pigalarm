@@ -13,9 +13,10 @@ Internally, all measurements, thresholds, trend buffers, NVS storage, and BLE co
 ## Features
 
 - **BME280 Monitoring (`I2C Port 1`):** Forced-mode sampling to minimize self-heating, full Bosch compensation formulas, chip-ID verification on every poll, automatic I2C bus recovery, and `SENSOR_FAULT` alarming after consecutive misses.
-- **Alert State Machine:** Configurable threshold (persisted in NVS), clear hysteresis, periodic re-alerts while active, **Silence** toggle, and a **Test Alert** button.
-- **720 × 1280 LVGL v9 Dashboard:** Live status badges (`Wi-Fi`, `BLE HT`, `BME280`), large temperature/humidity/pressure card, rolling 120-sample trend chart with threshold line, `-`/`+` threshold controls, and lower-left Eagle/Globe unit toggle.
-- **Screen Saver:** After 2 minutes with no touch the backlight turns off and the screen goes black. A tap wakes it and doesn't press the button under your finger. The lower-right button cycles 2 min, 10 min and always on, and the choice is saved in NVS (default: `CONFIG_PIGALARM_SCREENSAVER_SEC`). An active, unsilenced alarm or any new alert wakes the screen and keeps it on.
+- **Alert State Machine:** Configurable threshold (default 65 °F, persisted in NVS), clear hysteresis, periodic re-alerts while active, **Silence** toggle, and a **Test Alert** button.
+- **720 × 1280 LVGL v9 Dashboard:** Live status badges (`Wi-Fi`, `BLE HT`, `BME280`), large temperature/humidity/pressure card, rolling 120-sample trend chart with threshold line, `-`/`+` threshold controls, lower-left Eagle/Globe unit toggle, and lower-right **Settings** button.
+- **Settings Screen:** Backlight brightness (10-100 %), screen saver (1, 2, 5 or 10 min, or never; default 2 min) and °C/°F. Each change is saved in NVS at once and kept through restarts and firmware updates (the `nvs` partition sits after the app, outside the merged image). Defaults: `CONFIG_PIGALARM_BRIGHTNESS_PCT`, `CONFIG_PIGALARM_SCREENSAVER_SEC`, `CONFIG_PIGALARM_DEFAULT_UNIT_FREEDOM`. The boot log's `Loaded settings:` line shows them with a boot counter.
+- **Screen Saver:** After the idle time the backlight turns off and the screen goes black. A tap wakes it and doesn't press the button under your finger. An active, unsilenced alarm or any new alert wakes the screen and keeps it on.
 - **BLE NUS Client:** Connects to Blowfang's Nordic UART Service (`6E400001-...`). See [docs/BLE_PROTOCOL.md](docs/BLE_PROTOCOL.md).
 - **Radio Relay (`blowfang/`):** The UV-5R Mini's NUS-to-70 cm relay module and the K6's alert receiver, built inside a [blowfang](https://github.com/baitisj/blowfang) checkout. See [docs/RADIO_RELAY.md](docs/RADIO_RELAY.md).
 

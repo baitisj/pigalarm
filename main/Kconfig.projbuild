@@ -79,11 +79,12 @@ menu "PigAlarm Configuration"
 
     menu "Alert & Threshold Settings (MKS / Celsius)"
         config PIGALARM_DEFAULT_THRESHOLD_DECIC
-            int "Default Low-Temp Threshold (tenths of deg C, e.g. 20 = 2.0 C)"
-            default 20
+            int "Default Low-Temp Threshold (tenths of deg C, e.g. 183 = 18.3 C = 65 F)"
+            default 183
             range -400 600
             help
-                Initial temperature threshold in tenths of a degree Celsius (saved in NVS once adjusted on touchscreen).
+                Initial temperature threshold in tenths of a degree Celsius (saved in NVS once adjusted on
+                the touchscreen). 183 is 65 F, which the touchscreen shows in whole degrees F.
 
         config PIGALARM_HYSTERESIS_DECIC
             int "Clear Hysteresis (tenths of deg C, e.g. 10 = 1.0 C)"
@@ -106,10 +107,24 @@ menu "PigAlarm Configuration"
             default 120
             range 0 3600
             help
-                Default for the touchscreen's screen-saver setting (the lower-right button cycles
-                2 min, 10 min and never; the choice is saved in NVS). The backlight goes off and the
+                Default for the Settings screen's screen-saver choice (1, 2, 5 or 10 min, or never;
+                the choice is saved in NVS). The backlight goes off and the
                 screen goes black; a tap wakes it without pressing anything underneath. An alarm
                 that is active and not silenced wakes the screen and keeps it on.
+
+        config PIGALARM_BRIGHTNESS_PCT
+            int "Default backlight brightness (percent)"
+            default 100
+            range 10 100
+            help
+                Default for the Settings screen's brightness slider (saved in NVS once changed).
+
+        config PIGALARM_DEFAULT_UNIT_FREEDOM
+            bool "Show Fahrenheit by default"
+            default y
+            help
+                Default for the temperature units setting (the Eagle/Globe button and the Settings
+                screen; the choice is saved in NVS). The radio link's alert lines stay in deg C.
     endmenu
 
     menu "BLE Nordic UART Service (Blowfang) Settings"
