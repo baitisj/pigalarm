@@ -6,6 +6,11 @@ CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
 CONFIG_ESPTOOLPY_FLASHSIZE_32MB=y
 CONFIG_ESPTOOLPY_FLASHSIZE="32MB"
 CONFIG_SPI_FLASH_SUPPORT_GD_CHIP=y
+
+# The Waveshare BSP puts touch and audio (GPIO7/8) on I2C port 1 by default; move it to port 0 so
+# the BME280 keeps port 1 to itself (PIGALARM_BME280_I2C_PORT; the first bench boot, 2026-12-15,
+# failed with "I2C bus id(1) has already been acquired")
+CONFIG_BSP_I2C_NUM=0
 CONFIG_PARTITION_TABLE_CUSTOM=y
 
 # PSRAM & Cache
