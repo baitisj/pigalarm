@@ -1,0 +1,279 @@
+#include "alert_manager.h"
+
+#include <stdio.h>
+#include <string.h>
+#include "app_config.h"
+#include "ble_nus_client.h"
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
+#include "ntfy_client.h"
+#include "sdkconfig.h"
+
+static const char *TAG = "alert_mgr";
+
+typedef enum {
+    DISPATCH_LOW_TEMP,
+    DISPATCH_SENSOR_FAULT,
+    DISPATCH_CLEAR,
+    DISPATCH_TEST,
+} dispatch_kind_t;
+
+typedef struct {
+    dispatch_kind_t kind;
+    float temp_c;
+    float threshold_c;
+    bool is_realert;
+} dispatch_job_t;
+
+static SemaphoreHandle_t s_lock = NULL;
+static QueueHandle_t s_dispatch_q = NULL;
+
+static alert_snapshot_t s_snap = {
+    .state = ALERT_STATE_NORMAL,
+    .silenced = false,
+    .last_event_msg = "System monitoring",
+};
+
+static float s_trend_buf[PIGALARM_TREND_CAPACITY];
+static size_t s_trend_head = 0;
+static size_t s_trend_count = 0;
+
+static void trend_push_locked(float temp_c)
+{
+    s_trend_buf[s_trend_head] = temp_c;
+    s_trend_head = (s_trend_head + 1) % PIGALARM_TREND_CAPACITY;
+    if (s_trend_count < PIGALARM_TREND_CAPACITY) {
+        s_trend_count++;
+    }
+}
+
+static void enqueue_dispatch(dispatch_kind_t kind, float temp_c, float threshold_c, bool is_realert)
+{
+    if (!s_dispatch_q) {
+        return;
+    }
+    dispatch_job_t job = {
+        .kind = kind,
+        .temp_c = temp_c,
+        .threshold_c = threshold_c,
+        .is_realert = is_realert,
+    };
+    if (xQueueSend(s_dispatch_q, &job, pdMS_TO_TICKS(100)) != pdTRUE) {
+        ESP_LOGW(TAG, "Alert dispatch queue full; dropping event %d", (int)kind);
+    }
+}
+
+static void alert_dispatch_task(void *arg)
+{
+    (void)arg;
+    dispatch_job_t job;
+
+    while (xQueueReceive(s_dispatch_q, &job, portMAX_DELAY) == pdTRUE) {
+        char ble_cmd[96] = {0};
+        char ntfy_title[80] = {0};
+        char ntfy_body[192] = {0};
+        const char *ntfy_tags = "thermometer";
+        int ntfy_priority = 4;
+
+        switch (job.kind) {
+        case DISPATCH_LOW_TEMP:
+            snprintf(ble_cmd, sizeof(ble_cmd), "ALERT TEMP=%.2f THRESH=%.2f\n",
+                     job.temp_c, job.threshold_c);
+            snprintf(ntfy_title, sizeof(ntfy_title), "%sPigAlarm: LOW TEMPERATURE",
+                     job.is_realert ? "[RE-ALERT] " : "");
+            snprintf(ntfy_body, sizeof(ntfy_body),
+                     "Temperature %.1f C (%.1f F) is below threshold %.1f C (%.1f F).",
+                     job.temp_c, c_to_f(job.temp_c),
+                     job.threshold_c, c_to_f(job.threshold_c));
+            ntfy_tags = "rotating_light,snowflake";
+            ntfy_priority = 5; /* urgent */
+            break;
+
+        case DISPATCH_SENSOR_FAULT:
+            snprintf(ble_cmd, sizeof(ble_cmd), "FAULT BME280_LOST\n");
+            snprintf(ntfy_title, sizeof(ntfy_title), "%sPigAlarm: BME280 SENSOR LOST",
+                     job.is_realert ? "[RE-ALERT] " : "");
+            snprintf(ntfy_body, sizeof(ntfy_body),
+                     "BME280 temperature sensor is not responding on I2C bus. Check wiring immediately.");
+            ntfy_tags = "warning,electric_plug";
+            ntfy_priority = 5; /* urgent */
+            break;
+
+        case DISPATCH_CLEAR:
+            snprintf(ble_cmd, sizeof(ble_cmd), "CLEAR TEMP=%.2f\n", job.temp_c);
+            snprintf(ntfy_title, sizeof(ntfy_title), "PigAlarm: Condition Cleared");
+            snprintf(ntfy_body, sizeof(ntfy_body),
+                     "Sensor healthy and temperature recovered to %.1f C (%.1f F).",
+                     job.temp_c, c_to_f(job.temp_c));
+            ntfy_tags = "white_check_mark";
+            ntfy_priority = 3; /* default */
+            break;
+
+        case DISPATCH_TEST:
+            snprintf(ble_cmd, sizeof(ble_cmd), "TEST TEMP=%.2f\n", job.temp_c);
+            snprintf(ntfy_title, sizeof(ntfy_title), "PigAlarm: Test Alert");
+            snprintf(ntfy_body, sizeof(ntfy_body),
+                     "Manual test triggered from touchscreen. Current temp: %.1f C (%.1f F), threshold: %.1f C (%.1f F).",
+                     job.temp_c, c_to_f(job.temp_c),
+                     job.threshold_c, c_to_f(job.threshold_c));
+            ntfy_tags = "radio,bell";
+            ntfy_priority = 4; /* high */
+            break;
+        }
+
+        ESP_LOGI(TAG, "Dispatching -> BLE: %s", ble_cmd);
+        esp_err_t ble_err = ble_nus_client_send(ble_cmd);
+        if (ble_err != ESP_OK) {
+            ESP_LOGW(TAG, "BLE NUS send failed (%s)", esp_err_to_name(ble_err));
+        }
+
+        esp_err_t ntfy_err = ntfy_client_send(ntfy_title, ntfy_body, ntfy_priority, ntfy_tags);
+        if (ntfy_err != ESP_OK) {
+            ESP_LOGW(TAG, "ntfy send failed (%s)", esp_err_to_name(ntfy_err));
+        }
+    }
+}
+
+void alert_manager_init(void)
+{
+    if (!s_lock) {
+        s_lock = xSemaphoreCreateMutex();
+    }
+    if (!s_dispatch_q) {
+        s_dispatch_q = xQueueCreate(8, sizeof(dispatch_job_t));
+        xTaskCreate(alert_dispatch_task, "alert_dispatch", 6144, NULL, 5, NULL);
+    }
+}
+
+void alert_manager_process_reading(const bme280_reading_t *reading)
+{
+    if (!reading) {
+        return;
+    }
+
+    pigalarm_settings_t cfg;
+    app_config_get(&cfg);
+    const float thresh_c = decic_to_c(cfg.threshold_decic);
+    const float clear_c = decic_to_c(cfg.threshold_decic + cfg.hysteresis_decic);
+    const int64_t realert_us = (int64_t)cfg.realert_min * 60LL * 1000000LL;
+    const int64_t now_us = esp_timer_get_time();
+
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+
+    s_snap.last_reading = *reading;
+    if (reading->valid) {
+        trend_push_locked(reading->temperature_c);
+    }
+
+    alert_state_t prev = s_snap.state;
+    alert_state_t next = prev;
+
+    if (!reading->valid) {
+        if (reading->consecutive_errors >= CONFIG_PIGALARM_BME280_FAULT_THRESHOLD) {
+            next = ALERT_STATE_SENSOR_FAULT;
+        }
+    } else {
+        if (reading->temperature_c <= thresh_c) {
+            next = ALERT_STATE_LOW_TEMP;
+        } else if (prev == ALERT_STATE_LOW_TEMP) {
+            if (reading->temperature_c >= clear_c) {
+                next = ALERT_STATE_NORMAL;
+            }
+        } else {
+            next = ALERT_STATE_NORMAL;
+        }
+    }
+
+    if (next != prev) {
+        s_snap.state = next;
+        s_snap.silenced = false;
+
+        if (next == ALERT_STATE_LOW_TEMP) {
+            s_snap.last_alert_us = now_us;
+            s_snap.alert_count++;
+            snprintf(s_snap.last_event_msg, sizeof(s_snap.last_event_msg),
+                     "LOW TEMP ALARM (%.1f C)", reading->temperature_c);
+            enqueue_dispatch(DISPATCH_LOW_TEMP, reading->temperature_c, thresh_c, false);
+        } else if (next == ALERT_STATE_SENSOR_FAULT) {
+            s_snap.last_alert_us = now_us;
+            s_snap.alert_count++;
+            snprintf(s_snap.last_event_msg, sizeof(s_snap.last_event_msg),
+                     "BME280 SENSOR DISCONNECTED");
+            enqueue_dispatch(DISPATCH_SENSOR_FAULT, 0.0f, thresh_c, false);
+        } else {
+            snprintf(s_snap.last_event_msg, sizeof(s_snap.last_event_msg),
+                     "Cleared (%.1f C)", reading->temperature_c);
+            enqueue_dispatch(DISPATCH_CLEAR, reading->temperature_c, thresh_c, false);
+        }
+    } else if (next != ALERT_STATE_NORMAL && !s_snap.silenced) {
+        /* Periodic re-alert while condition persists */
+        if ((now_us - s_snap.last_alert_us) >= realert_us) {
+            s_snap.last_alert_us = now_us;
+            s_snap.alert_count++;
+            if (next == ALERT_STATE_LOW_TEMP) {
+                snprintf(s_snap.last_event_msg, sizeof(s_snap.last_event_msg),
+                         "Re-alert: LOW TEMP (%.1f C)", reading->temperature_c);
+                enqueue_dispatch(DISPATCH_LOW_TEMP, reading->temperature_c, thresh_c, true);
+            } else if (next == ALERT_STATE_SENSOR_FAULT) {
+                snprintf(s_snap.last_event_msg, sizeof(s_snap.last_event_msg),
+                         "Re-alert: BME280 LOST");
+                enqueue_dispatch(DISPATCH_SENSOR_FAULT, 0.0f, thresh_c, true);
+            }
+        }
+    }
+
+    xSemaphoreGive(s_lock);
+}
+
+void alert_manager_trigger_test(void)
+{
+    pigalarm_settings_t cfg;
+    app_config_get(&cfg);
+
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    float temp_c = s_snap.last_reading.valid ? s_snap.last_reading.temperature_c : 0.0f;
+    snprintf(s_snap.last_event_msg, sizeof(s_snap.last_event_msg), "Test alert sent");
+    xSemaphoreGive(s_lock);
+
+    enqueue_dispatch(DISPATCH_TEST, temp_c, decic_to_c(cfg.threshold_decic), false);
+}
+
+void alert_manager_toggle_silence(void)
+{
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    if (s_snap.state != ALERT_STATE_NORMAL) {
+        s_snap.silenced = !s_snap.silenced;
+        snprintf(s_snap.last_event_msg, sizeof(s_snap.last_event_msg),
+                 s_snap.silenced ? "Alarm silenced (re-alerts paused)" : "Alarm un-silenced");
+    }
+    xSemaphoreGive(s_lock);
+}
+
+void alert_manager_get_snapshot(alert_snapshot_t *out)
+{
+    if (!out) {
+        return;
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    *out = s_snap;
+    xSemaphoreGive(s_lock);
+}
+
+size_t alert_manager_get_trend(float *out_buf, size_t max_len)
+{
+    if (!out_buf || max_len == 0) {
+        return 0;
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    size_t count = s_trend_count < max_len ? s_trend_count : max_len;
+    size_t start = (s_trend_head + PIGALARM_TREND_CAPACITY - count) % PIGALARM_TREND_CAPACITY;
+    for (size_t i = 0; i < count; i++) {
+        out_buf[i] = s_trend_buf[(start + i) % PIGALARM_TREND_CAPACITY];
+    }
+    xSemaphoreGive(s_lock);
+    return count;
+}

@@ -1,0 +1,56 @@
+#pragma once
+
+#include <stdbool.h>
+#include <stdint.h>
+#include "esp_err.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef enum {
+    UNIT_MODE_MKS = 0,          /* Celsius, hPa/Pa */
+    UNIT_MODE_FREEDOM = 1,      /* Fahrenheit ("Freedom Units") */
+} pigalarm_unit_mode_t;
+
+typedef struct {
+    int32_t threshold_decic;    /* Alert threshold in tenths of deg C (e.g. 20 = 2.0 C) */
+    int32_t hysteresis_decic;   /* Clear hysteresis in tenths of deg C (e.g. 10 = 1.0 C) */
+    uint32_t realert_min;       /* Periodic re-alert interval in minutes */
+    pigalarm_unit_mode_t unit_mode;
+} pigalarm_settings_t;
+
+/**
+ * Initialize NVS and load persisted settings (falling back to Kconfig defaults).
+ */
+esp_err_t app_config_init(void);
+
+/**
+ * Thread-safe copy of current settings.
+ */
+void app_config_get(pigalarm_settings_t *out);
+
+/**
+ * Update low-temperature threshold (in tenths of deg C) and persist to NVS.
+ */
+esp_err_t app_config_set_threshold_decic(int32_t threshold_decic);
+
+/**
+ * Update display unit preference (MKS vs Freedom Units) and persist to NVS.
+ */
+esp_err_t app_config_set_unit_mode(pigalarm_unit_mode_t mode);
+
+/**
+ * Helper conversions between internal MKS (deg C) and display Freedom Units (deg F).
+ */
+static inline float c_to_f(float temp_c) {
+    return (temp_c * 9.0f / 5.0f) + 32.0f;
+}
+
+static inline float decic_to_c(int32_t decic) {
+    return (float)decic / 10.0f;
+}
+
+#ifdef __cplusplus
+}
+#endif

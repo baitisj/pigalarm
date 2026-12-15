@@ -1,0 +1,117 @@
+menu "PigAlarm Configuration"
+
+    menu "Wi-Fi Settings"
+        config PIGALARM_WIFI_SSID
+            string "Wi-Fi SSID"
+            default "your-ssid"
+            help
+                SSID of the 2.4 GHz Wi-Fi network.
+
+        config PIGALARM_WIFI_PASSWORD
+            string "Wi-Fi Password"
+            default "your-password"
+            help
+                WPA2/WPA3 password for the Wi-Fi network.
+    endmenu
+
+    menu "ntfy Notification Settings"
+        config PIGALARM_NTFY_SERVER_URL
+            string "ntfy Server Base URL"
+            default "https://ntfy.sh"
+            help
+                Base URL of the ntfy server (no trailing slash), e.g. https://ntfy.sh or your self-hosted instance.
+
+        config PIGALARM_NTFY_TOPIC
+            string "ntfy Topic"
+            default "pigalarm-change-me"
+            help
+                Topic name subscribed to by your mobile phones. Use a hard-to-guess topic name or configure an access token.
+
+        config PIGALARM_NTFY_TOKEN
+            string "ntfy Bearer Token (optional)"
+            default ""
+            help
+                Optional Bearer token (tk_...) if your ntfy topic requires authentication. Leave empty if unauthenticated.
+    endmenu
+
+    menu "BME280 Sensor Settings"
+        config PIGALARM_BME280_I2C_PORT
+            int "I2C Port Number (1 recommended to stay separate from GT911 touch)"
+            default 1
+            range 0 1
+            help
+                I2C controller index. Port 0 is used by the onboard touch/audio bus (GPIO7/8);
+                Port 1 is recommended on the 40-pin expansion header so sensor cable faults cannot lock up the display touch controller.
+
+        config PIGALARM_BME280_SDA_GPIO
+            int "BME280 SDA GPIO"
+            default 20
+            help
+                GPIO pin on the 40-pin header for BME280 SDA.
+
+        config PIGALARM_BME280_SCL_GPIO
+            int "BME280 SCL GPIO"
+            default 21
+            help
+                GPIO pin on the 40-pin header for BME280 SCL.
+
+        config PIGALARM_BME280_I2C_ADDR
+            hex "BME280 I2C 7-bit Address (0x76 or 0x77)"
+            default 0x76
+            range 0x76 0x77
+            help
+                BME280 I2C address: 0x76 when SDO is tied to GND, 0x77 when SDO is tied to VDDIO.
+
+        config PIGALARM_BME280_POLL_SEC
+            int "Sensor Poll Interval (seconds)"
+            default 5
+            range 1 60
+            help
+                How often to read the BME280 sensor.
+
+        config PIGALARM_BME280_FAULT_THRESHOLD
+            int "Consecutive Read Failures Before Sensor Fault Alarm"
+            default 3
+            range 1 20
+            help
+                Number of consecutive failed reads before raising a SENSOR_FAULT alarm.
+    endmenu
+
+    menu "Alert & Threshold Settings (MKS / Celsius)"
+        config PIGALARM_DEFAULT_THRESHOLD_DECIC
+            int "Default Low-Temp Threshold (tenths of deg C, e.g. 20 = 2.0 C)"
+            default 20
+            range -400 600
+            help
+                Initial temperature threshold in tenths of a degree Celsius (saved in NVS once adjusted on touchscreen).
+
+        config PIGALARM_HYSTERESIS_DECIC
+            int "Clear Hysteresis (tenths of deg C, e.g. 10 = 1.0 C)"
+            default 10
+            range 1 100
+            help
+                Temperature must rise above (threshold + hysteresis) before clearing a LOW_TEMP alarm.
+
+        config PIGALARM_REALERT_INTERVAL_MIN
+            int "Periodic Re-Alert Interval (minutes)"
+            default 15
+            range 1 240
+            help
+                How often to re-send ntfy and BLE radio alerts while an alarm remains active (unless silenced).
+    endmenu
+
+    menu "BLE Nordic UART Service (Blowfang) Settings"
+        config PIGALARM_BLE_ENABLE
+            bool "Enable BLE NUS Client to Blowfang HT"
+            default y
+            help
+                Enable NimBLE GATT client connecting to Blowfang over Nordic UART Service.
+
+        config PIGALARM_BLE_TARGET_NAME
+            string "Target BLE Device Name Prefix"
+            default "Blowfang"
+            help
+                Device name (or prefix) advertised by Blowfang on the UV-5R Mini. Also matches any device advertising the NUS 128-bit UUID.
+    endmenu
+
+endmenu

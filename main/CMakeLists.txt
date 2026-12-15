@@ -1,0 +1,33 @@
+idf_component_register(
+    SRCS
+        main.c
+        app_config.c
+        bme280_sensor.c
+        alert_manager.c
+        wifi_manager.c
+        ntfy_client.c
+        ble_nus_client.c
+        ui_icons.c
+        ui_main.c
+    INCLUDE_DIRS "."
+    REQUIRES
+        nvs_flash
+        esp_driver_i2c
+        esp_timer
+        esp_wifi
+        esp_netif
+        esp_event
+        esp_http_client
+        mbedtls
+        bt
+)
+
+target_compile_options(${COMPONENT_LIB} PRIVATE -Wno-error=cpp)
+
+idf_build_get_property(build_components BUILD_COMPONENTS)
+if("lvgl__lvgl" IN_LIST build_components)
+    idf_component_get_property(LVGL_LIB lvgl__lvgl COMPONENT_LIB)
+    if(TARGET ${LVGL_LIB})
+        target_compile_options(${LVGL_LIB} PRIVATE -Wno-error=attributes -Wno-error=cpp)
+    endif()
+endif()

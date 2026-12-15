@@ -1,0 +1,54 @@
+# PigAlarm
+
+Freeze-alarm and temperature monitoring system built for the **Waveshare ESP32-P4-WIFI6-Touch-LCD-5** (720 × 1280 MIPI-DSI IPS, 5-point GT911 touch, onboard ESP32-C6 Wi-Fi 6 / BLE 5 co-processor).
+
+When a **BME280** temperature sensor drops below a touchscreen-adjustable threshold—or loses I2C connection—PigAlarm notifies:
+1. **Mobile phones** via **ntfy** (HTTPS POST with urgent priority)
+2. **2 m ham radio** via **BLE Nordic UART Service (NUS)** to a **Blowfang** UV-5R Mini HT (70 cm → 50 W cross-band repeater → 2 m slow-FSK alert)
+
+Internally, all measurements, thresholds, trend buffers, NVS storage, and BLE commands use **MKS units** (`°C`, `Pa`, `% RH`). A lower-left touchscreen toggle switches the UI between **°C (MKS)** and **°F (Freedom Units)**:
+- Tap the **Eagle** icon (shown in `°C` mode) to switch to **°F (Freedom Units)**
+- Tap the **Globe** icon (shown in `°F` mode) to return to **°C**
+
+## Features
+
+- **BME280 Monitoring (`I2C Port 1`):** Forced-mode sampling to minimize self-heating, full Bosch compensation formulas, chip-ID verification on every poll, automatic I2C bus recovery, and `SENSOR_FAULT` alarming after consecutive misses.
+- **Alert State Machine:** Configurable threshold (persisted in NVS), clear hysteresis, periodic re-alerts while active, **Silence** toggle, and a **Test Alert** button.
+- **720 × 1280 LVGL v9 Dashboard:** Live status badges (`Wi-Fi`, `BLE HT`, `BME280`), large temperature/humidity/pressure card, rolling 120-sample trend chart with threshold line, `-`/`+` threshold controls, and lower-left Eagle/Globe unit toggle.
+- **BLE NUS Client:** Connects to Blowfang's Nordic UART Service (`6E400001-...`). See [docs/BLE_PROTOCOL.md](docs/BLE_PROTOCOL.md).
+
+## Hardware Wiring (BME280)
+
+Connect the BME280 to **I2C Port 1** on the 40-pin expansion header (kept separate from the onboard GT911 touch & ES8311 audio I2C bus on `GPIO7`/`GPIO8` so a sensor cable fault cannot freeze the touchscreen):
+
+| BME280 Pin | Waveshare ESP32-P4-WIFI6-Touch-LCD-5 (default Kconfig) |
+| --- | --- |
+| `VCC` | `3.3V` |
+| `GND` | `GND` |
+| `SDA` | `GPIO20` (`CONFIG_PIGALARM_BME280_SDA_GPIO`) |
+| `SCL` | `GPIO21` (`CONFIG_PIGALARM_BME280_SCL_GPIO`) |
+| `SDO` | `GND` (`0x76`) or `3.3V` (`0x77`) |
+
+## Build & Flash (ESP-IDF v5.4+)
+
+1. Activate your ESP-IDF environment (v5.5.x recommended).
+2. Configure Wi-Fi, ntfy topic/token, BME280 pins, and BLE target name:
+   ```bash
+   profile=rev3_x   # Use rev1_3 only if your ESP32-P4 silicon is rev1.x
+   idf.py -B "build/$profile" \
+     -D "SDKCONFIG=$PWD/build/$profile/sdkconfig" \
+     -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.defaults.$profile" \
+     menuconfig
+   ```
+   Navigate to **PigAlarm Configuration** and set:
+   - **Wi-Fi SSID / Password**
+   - **ntfy Server Base URL / Topic / optional Bearer Token**
+   - **BME280 I2C GPIOs & Address** (if different from `GPIO20`/`GPIO21`/`0x76`)
+3. Build, flash, and monitor:
+   ```bash
+   idf.py -B "build/$profile" \
+     -D "SDKCONFIG=$PWD/build/$profile/sdkconfig" \
+     -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.defaults.$profile" \
+     build
+   idf.py -B "build/$profile" -p /dev/ttyUSB0 flash monitor
+   ```
