@@ -78,10 +78,12 @@ static void console_task(void *arg)
             }
             n = 0;
             over = false;
-        } else if (n < LINE_MAX && ch >= 0x20 && ch < 0x7F) {
+        } else if (ch < 0x20 || ch >= 0x7F) {
+            continue;                     /* not text (the UART's noise at boot): skipped */
+        } else if (n < LINE_MAX) {
             ln[n++] = (char)ch;
         } else {
-            over = true;                  /* too long or not text: the whole line is dropped */
+            over = true;                  /* too long: the whole line is dropped */
         }
     }
 }
