@@ -58,3 +58,34 @@ jobs:
         with:
           name: pigalarm-${{ matrix.profile }}
           path: out/
+
+  # The bench runner takes an image as a file pushed beside the job, and the threads that push
+  # it can't reach Actions' artifact storage, so the images also go on a branch of their own:
+  # firmware-images/BRANCH, one commit, replaced on every build (no history piles up). Not for a
+  # pull request from a fork (its token can't write).
+  publish:
+    needs: build
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: images
+          merge-multiple: true
+      - name: push firmware-images/${{ github.head_ref || github.ref_name }}
+        env:
+          REF: ${{ github.head_ref || github.ref_name }}
+          SRC: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          cd images
+          rm -f SHA256SUMS
+          sha256sum pigalarm-*.bin > SHA256SUMS
+          printf 'source commit %s\nbranch %s\nrun %s\n' "$SRC" "$REF" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" > SOURCE.txt
+          git init -q
+          git checkout -q --orphan images
+          git add .
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -q -m "PigAlarm firmware images from $SRC ($REF)"
+          git push -q -f "https://x-access-token:${{ github.token }}@github.com/$GITHUB_REPOSITORY" "HEAD:refs/heads/firmware-images/$REF"
