@@ -14,6 +14,7 @@ static const char *KEY_UNIT_MODE = "unit_mode";
 static const char *KEY_SAVER_S = "saver_s";
 static const char *KEY_BRIGHT = "bright";
 static const char *KEY_BOOTS = "boots";
+static const char *KEY_REALERT = "realert_m";
 
 static SemaphoreHandle_t s_lock = NULL;
 static pigalarm_settings_t s_settings = {
@@ -81,6 +82,9 @@ esp_err_t app_config_init(void)
         if (nvs_get_u8(nvs, KEY_BRIGHT, &val_u8) == ESP_OK &&
             val_u8 >= PIGALARM_BRIGHTNESS_MIN_PCT && val_u8 <= PIGALARM_BRIGHTNESS_MAX_PCT) {
             s_settings.brightness_pct = val_u8;
+        }
+        if (nvs_get_u16(nvs, KEY_REALERT, &val_u16) == ESP_OK && val_u16 >= 1 && val_u16 <= 240) {
+            s_settings.realert_min = val_u16;
         }
         uint32_t val_u32 = 0;
         if (nvs_get_u32(nvs, KEY_BOOTS, &val_u32) == ESP_OK) {
@@ -216,5 +220,33 @@ esp_err_t app_config_set_brightness_pct(uint8_t percent)
 
     esp_err_t err = save_u8(KEY_BRIGHT, percent);
     ESP_LOGI(TAG, "Saved brightness: %u%% (err=%s)", (unsigned)percent, esp_err_to_name(err));
+    return err;
+}
+
+esp_err_t app_config_set_realert_min(uint32_t minutes)
+{
+    if (minutes < 1) {
+        minutes = 1;
+    } else if (minutes > 240) {
+        minutes = 240;
+    }
+    if (s_lock) {
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+    }
+    s_settings.realert_min = minutes;
+    if (s_lock) {
+        xSemaphoreGive(s_lock);
+    }
+
+    nvs_handle_t nvs;
+    esp_err_t err = nvs_open(NVS_NAMESPACE, NVS_READWRITE, &nvs);
+    if (err == ESP_OK) {
+        err = nvs_set_u16(nvs, KEY_REALERT, (uint16_t)minutes);
+        if (err == ESP_OK) {
+            err = nvs_commit(nvs);
+        }
+        nvs_close(nvs);
+    }
+    ESP_LOGI(TAG, "Saved repeat interval: %lu min (err=%s)", (unsigned long)minutes, esp_err_to_name(err));
     return err;
 }

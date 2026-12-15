@@ -73,6 +73,21 @@ static const char *SAVER_MAP[] = {
     "Never",
     "",
 };
+static const uint32_t REALERT_CHOICES_MIN[] = {
+    5,
+    10,
+    15,
+    30,
+    60,
+};
+static const char *REALERT_MAP[] = {
+    "5 min",
+    "10 min",
+    "15 min",
+    "30 min",
+    "60 min",
+    "",
+};
 static const char *UNIT_MAP[] = {
     "°C",
     "°F",
@@ -83,6 +98,7 @@ static lv_obj_t *s_slider_bright = NULL;
 static lv_obj_t *s_lbl_bright = NULL;
 static lv_obj_t *s_btnm_saver = NULL;
 static lv_obj_t *s_btnm_unit = NULL;
+static lv_obj_t *s_btnm_realert = NULL;
 static lv_obj_t *s_lbl_settings_note = NULL;
 
 static void ui_refresh(lv_timer_t *timer);
@@ -171,6 +187,16 @@ static void on_saver_choice(lv_event_t *e)
     }
 }
 
+static void on_realert_choice(lv_event_t *e)
+{
+    (void)e;
+    uint32_t i = lv_buttonmatrix_get_selected_button(s_btnm_realert);
+    if (i < sizeof(REALERT_CHOICES_MIN) / sizeof(REALERT_CHOICES_MIN[0])) {
+        app_config_set_realert_min(REALERT_CHOICES_MIN[i]);
+        ui_refresh(NULL);
+    }
+}
+
 static void on_unit_choice(lv_event_t *e)
 {
     (void)e;
@@ -197,6 +223,14 @@ static void on_open_settings(lv_event_t *e)
             lv_buttonmatrix_set_button_ctrl(s_btnm_saver, i, LV_BUTTONMATRIX_CTRL_CHECKED);
         } else {
             lv_buttonmatrix_clear_button_ctrl(s_btnm_saver, i, LV_BUTTONMATRIX_CTRL_CHECKED);
+        }
+    }
+    size_t nr = sizeof(REALERT_CHOICES_MIN) / sizeof(REALERT_CHOICES_MIN[0]);
+    for (size_t i = 0; i < nr; i++) {
+        if (REALERT_CHOICES_MIN[i] == cfg.realert_min) {
+            lv_buttonmatrix_set_button_ctrl(s_btnm_realert, i, LV_BUTTONMATRIX_CTRL_CHECKED);
+        } else {
+            lv_buttonmatrix_clear_button_ctrl(s_btnm_realert, i, LV_BUTTONMATRIX_CTRL_CHECKED);
         }
     }
     if (cfg.unit_mode == UNIT_MODE_FREEDOM) {
@@ -572,12 +606,22 @@ static void settings_create(lv_obj_t *scr)
     create_card_title(card_u, "TEMPERATURE UNITS");
     s_btnm_unit = create_choice(card_u, UNIT_MAP, on_unit_choice);
 
+    /* Alarm repeat */
+    lv_obj_t *card_r = create_card(s_settings, 24, 830, 672, 250);
+    create_card_title(card_r, "REPEAT ALARM EVERY");
+    lv_obj_t *sub_r = lv_label_create(card_r);
+    lv_label_set_text(sub_r, "While an alarm lasts and isn't silenced: radio and ntfy.");
+    lv_obj_set_style_text_font(sub_r, &lv_font_montserrat_18, 0);
+    lv_obj_set_style_text_color(sub_r, COL_MUTED, 0);
+    lv_obj_align(sub_r, LV_ALIGN_TOP_LEFT, 0, 36);
+    s_btnm_realert = create_choice(card_r, REALERT_MAP, on_realert_choice);
+
     s_lbl_settings_note = lv_label_create(s_settings);
     lv_label_set_text(s_lbl_settings_note, "");
     lv_obj_set_style_text_font(s_lbl_settings_note, &lv_font_montserrat_18, 0);
     lv_obj_set_style_text_color(s_lbl_settings_note, COL_MUTED, 0);
     lv_obj_set_style_text_align(s_lbl_settings_note, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_align(s_lbl_settings_note, LV_ALIGN_TOP_MID, 0, 840);
+    lv_obj_align(s_lbl_settings_note, LV_ALIGN_TOP_MID, 0, 1110);
 }
 
 void ui_main_init(void)

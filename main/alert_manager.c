@@ -108,7 +108,7 @@ static void alert_dispatch_task(void *arg)
 
         if (job.kind == DISPATCH_HEARTBEAT) {
             char hb[48];
-            snprintf(hb, sizeof(hb), "HB TEMP=%s U=%s\n", t, unit);
+            snprintf(hb, sizeof(hb), "HB TEMP=%s U=%s R=%lu\n", t, unit, (unsigned long)cfg.realert_min);
             if (ble_nus_client_send(hb) == ESP_OK) {
                 ESP_LOGI(TAG, "Heartbeat -> BLE: %.*s", (int)strlen(hb) - 1, hb);
             }

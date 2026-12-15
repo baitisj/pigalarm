@@ -57,6 +57,11 @@ esp_err_t app_config_set_screensaver_s(uint16_t seconds);
 esp_err_t app_config_set_brightness_pct(uint8_t percent);
 
 /**
+ * Update the alarm repeat interval (clamped to 1..240 minutes) and persist to NVS.
+ */
+esp_err_t app_config_set_realert_min(uint32_t minutes);
+
+/**
  * Helper conversions between internal MKS (deg C) and display Freedom Units (deg F).
  */
 static inline float c_to_f(float temp_c) {
