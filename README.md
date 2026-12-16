@@ -68,7 +68,9 @@ The header's own `SDA`/`SCL` pins (4 and 6) are GPIO7/GPIO8, the onboard bus sha
 
 The console UART (115200 baud, the board's USB serial) takes three lines, ended by Enter:
 
-- `pig show`: prints the settings (threshold, hysteresis, re-alert interval, boot count)
+- `pig show`: prints the settings (threshold, hysteresis, re-alert interval, boot count), then the
+  screen: `on` or `saver` (backlight off), seconds since the last touch or wake, the screen-saver
+  time, brightness and unit. An active, unsilenced alarm keeps the screen on and its idle time at 0
 - `pig thresh C`: sets the alarm threshold in degrees C (-40.0 to 60.0), e.g. `pig thresh 12.5`,
   saved like a change from the touchscreen
 - `pig state`: sends the current state once over Bluetooth only (ALERT, FAULT, or CLEAR with the

@@ -3,7 +3,8 @@
    2026-12-15: the K6 showed TOO COLD at work, "Can you adjust it?").
 
    Lines, ended by CR or LF:
-     pig show             the settings and the boot count (as the boot's "Loaded settings" line)
+     pig show             the settings and the boot count (as the boot's "Loaded settings" line),
+                          then the screen: on or saver, idle time, saver time, brightness, unit
      pig thresh C         the alarm threshold in degrees C, e.g. "pig thresh 12.5" (-40.0 to 60.0,
                           saved in NVS as the touchscreen's arrows save it)
      pig state            send the current state once over Bluetooth (ALERT, FAULT, or CLEAR with
@@ -23,6 +24,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "sdkconfig.h"
+#include "ui_main.h"
 
 static const char *TAG = "bench_console";
 
@@ -37,6 +39,13 @@ static void show(void)
     ESP_LOGI(TAG, "settings: threshold=%.1f C, hysteresis=%.1f C, realert=%lu s, boot=%lu",
              decic_to_c(cfg.threshold_decic), decic_to_c(cfg.hysteresis_decic),
              (unsigned long)cfg.realert_s, (unsigned long)cfg.boot_count);
+    bool saving;
+    uint32_t idle_ms;
+    ui_main_screen_status(&saving, &idle_ms);
+    ESP_LOGI(TAG, "screen: %s, idle=%lu s, saver=%u s, brightness=%u%%, unit=%s",
+             saving ? "saver" : "on", (unsigned long)(idle_ms / 1000u),
+             (unsigned)cfg.screensaver_s, (unsigned)cfg.brightness_pct,
+             cfg.unit_mode == UNIT_MODE_FREEDOM ? "F" : "C");
 }
 
 static void handle(const char *ln)
