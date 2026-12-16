@@ -704,3 +704,17 @@ def test_beat_shows_the_battery():
     ret, said, *_ = play(air, PIG_SECONDS=16, **BEAT)
     fr = frames_radar("NO BEAT", "0 MIN")
     assert fr and fr[0]["text"][1] == "LAST NONE B=87%", [f["text"] for f in LAST["lcd"]["frames"]]
+
+
+@need_clang
+def test_battery_low_by_volts_shows_the_volts():
+    """the BMS's charge can drift (12-15: 95% at 11.60 V), so the P4 also trips on the pack voltage
+    (VMIN=): then the big line is the volts, the small one the limit and the charge"""
+    air = LinkAir([(2_000_000, pig(1, b"BATT LOW SOC=95 V=11.60 VMIN=12.00"), False),
+                   (22_000_000, pig(2, b"BATT OK SOC=96 V=12.60 VMIN=12.00"), False)])
+    ret, said, *_ = play(air, keypad=quiet_keys(12), PIG_SECONDS=30)
+    assert "pig alarm BATT" in said and "pig ring BATTOK" in said, said
+    fr = frames_showing("BATTERY", "11.60V")
+    assert fr and fr[0]["text"][1] == "VMIN 12.00V  95%", [f["text"] for f in LAST["lcd"]["frames"]]
+    ok = frames_showing("BATTERY", "OK 12.60V")
+    assert ok and ok[0]["text"][1] == "VMIN 12.00V  96%", [f["text"] for f in LAST["lcd"]["frames"]]
