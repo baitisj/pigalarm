@@ -58,6 +58,10 @@ static const char *TAG = "ui";
 static lv_obj_t *s_saver_layer = NULL;
 static bool s_saving = false;
 static uint32_t s_seen_alert_count = 0;
+/* Copies for the bench console's "pig show", written each refresh (LVGL task), read from the
+   console task without the display lock */
+static volatile bool s_status_saving = false;
+static volatile uint32_t s_status_idle_ms = 0;
 
 /* Settings screen: brightness, screen saver and units, each saved in NVS as it changes */
 static const uint16_t SAVER_CHOICES_S[] = {
@@ -186,6 +190,12 @@ static void saver_tick(const pigalarm_settings_t *cfg, const alert_snapshot_t *s
         lv_display_get_inactive_time(NULL) >= (uint32_t)cfg->screensaver_s * 1000u) {
         saver_sleep(cfg->screensaver_s);
     }
+}
+
+void ui_main_screen_status(bool *saving, uint32_t *idle_ms)
+{
+    *saving = s_status_saving;
+    *idle_ms = s_status_idle_ms;
 }
 
 static void bright_label(int32_t pct)
@@ -449,6 +459,8 @@ static void ui_refresh(lv_timer_t *timer)
 
     if (s_saver_layer) {
         saver_tick(&cfg, &snap);
+        s_status_saving = s_saving;
+        s_status_idle_ms = lv_display_get_inactive_time(NULL);
     }
 
     const pigalarm_unit_mode_t mode = cfg.unit_mode;
