@@ -19,6 +19,11 @@
  * connected, the module sends its own TEST and then ALERT line, one over each, in order, at pa 104,
  * and no more.
  *
+ * Built again with -D PIG_BEAT_TEST=1: the heartbeat on the air (Jeff, 2026-12-15). With the P4
+ * linked and writing HB lines every minute, "PIG BEAT TEMP=.. U=F" (its last values) goes out 15 s
+ * after the start and then every 5 minutes, an alert in between going out as usual. (The other
+ * builds run with PIG_BEAT_MS 0, as they count overs.)
+ *
  * Build & run (blowfang checked out beside pigalarm, or give its path):
  *   B=../blowfang/radios/uv5rmini/mod
  *   gcc -std=c11 -Wall -Werror -D_DEFAULT_SOURCE -D NUS_HOST -D MM_NEED_LEVEL=5 -I blowfang -I $B \
@@ -30,6 +35,12 @@
 #include <sys/mman.h>
 
 #define NUS_HOST 1
+#ifndef PIG_BEAT_TEST
+#define PIG_BEAT_TEST 0
+#endif
+#if !PIG_BEAT_TEST && !defined(PIG_BEAT_MS)
+#define PIG_BEAT_MS 0u                  /* the other tests count overs: no beats among them */
+#endif
 #include "../mini/pignus.c"
 
 /* ---- nusimg.c's controller hooks (as nus_host.c) ---- */
@@ -225,6 +236,30 @@ int main(void) {
     att_write(cccd_on, sizeof cccd_on);
   }
   check(bt_nus_connected(), "the P4 connects");
+#if PIG_BEAT_TEST
+  nus_write("HB TEMP=-3.50 U=F\n");
+  run_ms(14000);
+  check(tx_on_calls == 0, "beat: nothing before PIG_BEAT_FIRST_MS");
+  run_ms(10000);
+  check(tx_on_calls == 1 && n_pkts == 2 && opened_is(0, ML_DATA, 1, "PIG BEAT TEMP=-3.50 U=F"),
+        "beat: the first one 15 s in, with the P4's last TEMP and U");
+  n_pkts = 0;
+  for (int i = 0; i < 4; i++) {                              /* HB every minute: no LOST */
+    run_ms(60000);
+    nus_write("HB TEMP=-3.25 U=F\n");
+  }
+  nus_write("ALERT TEMP=1.20 THRESH=2.00 U=F\n");
+  run_ms(20000);
+  check(tx_on_calls == 2 && opened_is(0, ML_DATA, 2, "PIG ALERT TEMP=1.20 THRESH=2.00 U=F"), "beat: an alert goes as usual");
+  n_pkts = 0;
+  run_ms(30000);                                            /* 315 s on the clock: the next is due at 316 s */
+  check(tx_on_calls == 2, "beat: not before 5 minutes");
+  nus_write("HB TEMP=-3.00 U=F\n");
+  run_ms(10000);
+  check(tx_on_calls == 3 && opened_is(0, ML_DATA, 3, "PIG BEAT TEMP=-3.00 U=F"), "beat: again 5 minutes on");
+  printf("\n%s (%d failures)\n", fails ? "FAIL" : "PASS", fails);
+  return fails != 0;
+#endif
 
   /* 1. an ALERT */
   notes[0] = 0;

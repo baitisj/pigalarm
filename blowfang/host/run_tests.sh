@@ -19,7 +19,7 @@ cc=${CC:-gcc}
 mod="$bf/radios/uv5rmini/mod"
 
 $cc -std=c11 -Wall -Wextra -Werror -D_DEFAULT_SOURCE -I "$here" "$here/host/pig_host.c" -o "$out/pig_host" -lm
-"$out/pig_host" "$out/wheek.wav"
+"$out/pig_host" "$out/wheek.wav" "$out/ping.wav" "$out/purr.wav"
 $cc -std=c11 -Wall -Werror -D NUS_HOST -I "$mod" "$here/nus_host.c" -o "$out/nus_host"
 "$out/nus_host"
 $cc -std=c11 -Wall -Werror -D_DEFAULT_SOURCE -D NUS_HOST -D MM_NEED_LEVEL=5 -I "$here" -I "$mod" \
@@ -28,10 +28,13 @@ $cc -std=c11 -Wall -Werror -D_DEFAULT_SOURCE -D NUS_HOST -D MM_NEED_LEVEL=5 -D P
   -I "$here" -I "$mod" "$here/host/pignus_host.c" -o "$out/pignus_host_self"
 "$out/pignus_host_self"
 "$out/pignus_host"
+$cc -std=c11 -Wall -Werror -D_DEFAULT_SOURCE -D NUS_HOST -D MM_NEED_LEVEL=5 -D PIG_BEAT_TEST=1 \
+  -I "$here" -I "$mod" "$here/host/pignus_host.c" -o "$out/pignus_host_beat"
+"$out/pignus_host_beat"
 $cc -std=c11 -Wall -Werror -D_DEFAULT_SOURCE -D NUS_HOST -D MM_NEED_LEVEL=5 -D PIG_SELF=2 -D PIG_PA=104u \
   -I "$here" -I "$mod" "$here/host/pignus_host.c" -o "$out/pignus_host_self"
 "$out/pignus_host_self"
-$cc -std=c11 -Wall -Werror -D_DEFAULT_SOURCE -D NUS_HOST -D MM_NEED_LEVEL=5 -D PIG_AFSK=1 -D PIG_SELF=2 \
+$cc -std=c11 -Wall -Werror -D_DEFAULT_SOURCE -D NUS_HOST -D MM_NEED_LEVEL=5 -D PIG_AFSK=1 -D PIG_SELF=2 -D PIG_BEAT_MS=0u \
   -D PIG_PA=104u -I "$here" -I "$mod" "$here/host/afsk_host.c" -o "$out/afsk_host"
 "$out/afsk_host" "$out/afsk.log"
 python3 "$here/host/afsk_check.py" "$bf" "$out/afsk.log"

@@ -65,6 +65,17 @@
    says "MENU TWICE: MODULES" at the bottom: that MENU ends it, the next one opens the module list.
    Kept in a library slot (--install N), it is the PIGALARM row of that list.
 
+   The heartbeat watch (Jeff, 2026-12-15; on with PIG_STAY, or -D PIG_WATCH=1): the Mini sends
+   "PIG BEAT TEMP=.. U=F" every 5 minutes, and any packet of ours counts as a heartbeat. With none
+   for PIG_BEAT_PING_MS (6 minutes) a radar icon shows beside NO BEAT and the minutes since the last,
+   and a sonar ping plays every PIG_PING_EVERY_MS (15 s) with one flash of the flashlight. With none
+   for PIG_BEAT_ALARM_MS (12 minutes) it alarms "HEARTBEAT?" (PIG_RING_NOBEAT: pings and wheeks),
+   silenced as any alarm (* then #); the clock then starts again from the silencing. The first
+   heartbeat after that clears the icon, shows HEARTBEAT / OK and purrs once (PIG_RING_BEAT).
+     pig beat lost ms=360000                nothing heard that long: the pings begin
+     pig alarm NOBEAT                       the HEARTBEAT? alarm
+     pig beat ok                            heard again
+
    Build (inside blowfang, with this file, pigmsg.h and wheek.h copied to c/k6/mod/):
      python -m modem.k6 mod pigrx.wav c/k6/mod/pigrx.c --api-level 2 --key-file KEY
    SPDX-License-Identifier: MIT */
@@ -195,6 +206,25 @@ K6_MODULE_NAME("PIGALARM");
 #ifndef PIG_MENU_MS
 #define PIG_MENU_MS 100         /* PIG_STAY: how long MENU is held to end it */
 #endif
+#ifndef PIG_WATCH
+#define PIG_WATCH PIG_STAY      /* the heartbeat watch: on in the resident build */
+#endif
+#ifndef PIG_BEAT_PING_MS
+#define PIG_BEAT_PING_MS 360000u   /* no heartbeat this long: the radar icon and the pings */
+#endif
+#ifndef PIG_BEAT_ALARM_MS
+#define PIG_BEAT_ALARM_MS 720000u  /* no heartbeat this long: the HEARTBEAT? alarm */
+#endif
+#ifndef PIG_PING_EVERY_MS
+#define PIG_PING_EVERY_MS 15000u   /* a sonar ping this often while it waits */
+#endif
+#ifndef PIG_RING_NOBEAT
+#define PIG_RING_NOBEAT "P|W_W"
+#endif
+#ifndef PIG_RING_BEAT
+#define PIG_RING_BEAT "R"          /* a purr: HEARTBEAT OK */
+#endif
+#define PIG_NOBEAT PIG_KINDS       /* the K6's own alarm: no heartbeat (not a packet's kind) */
 
 /* FD6818 registers (BK4819 numbering) and values, as minilink.c */
 #define R_IRQ 0x02
@@ -255,6 +285,8 @@ typedef struct {
   uint8_t rxn, rx_on, last_seq, has_last;
   uint8_t show, alarm, step, k_last, quieted, redraw, way, release;
   uint32_t t_sync, t_rd, t_last, n_rx, n_bad, n_rings, t_hold, t_step;
+  uint32_t t_beat, t_heard, t_ping;  /* the heartbeat's clock, the last packet of ours, the last ping */
+  uint8_t lost, back;               /* no heartbeat for 6 minutes (the icon); heard again since */
   int r2b, peak;
   char big[2][BIG_COLS + 1];        /* the screen's two big lines */
   char small[22];                   /* its small line 1 */
@@ -494,8 +526,12 @@ static int quiet(pig_t *c, uint32_t now) {
 }
 
 static int latched(int kind) {
-  return kind == PIG_ALERT || kind == PIG_FAULT || kind == PIG_LOST || (PIG_LATCH_TEST && kind == PIG_TEST);
+  return kind == PIG_ALERT || kind == PIG_FAULT || kind == PIG_LOST || kind == PIG_NOBEAT ||
+         (PIG_LATCH_TEST && kind == PIG_TEST);
 }
+
+/* a kind's word for the cable's lines */
+static const char *kword(int kind) { return kind == PIG_NOBEAT ? "NOBEAT" : pig_word(kind); }
 
 /* ---- the screen (level 6 on): a 5x7 font drawn twice its size ---- */
 
@@ -560,6 +596,17 @@ static void screen(pig_t *c) {
   for (i = 0; i < BM_BYTES; i++) c->bm[i] = 0;
   big_line(c->bm, 0, c->big[0]);
   big_line(c->bm, 15, c->big[1]);
+#if PIG_WATCH
+  if (c->lost) {                    /* the radar icon, 14 x 14 at the top right (x 112) */
+    static const uint16_t RADAR[14] = {0x00C0, 0x0738, 0x0C0C, 0x1816, 0x1022, 0x1042, 0x20C1,
+                                       0x20C1, 0x1302, 0x1302, 0x1806, 0x0C0C, 0x0738, 0x00C0};
+    for (i = 0; i < 14; i++) {
+      uint32_t v = (uint32_t)RADAR[i] << 2;
+      c->bm[i * 16 + 14] |= (uint8_t)(v >> 8);
+      c->bm[i * 16 + 15] |= (uint8_t)v;
+    }
+  }
+#endif
   api->lcd_wf(c->bm, KM_WF_ROWS, 0);
   api->lcd_text(5, !c->alarm ? (PIG_STAY ? "MENU TWICE: MODULES" : "HOLD A KEY: END") : c->step ? "NOW HOLD # FOR 3S" : "HOLD * 3S, THEN # 3S");
   api->lcd_flush();
@@ -576,10 +623,10 @@ static void show(pig_t *c, int kind) {
   has_t = pig_field(s, n, "TEMP=", v, (int)sizeof v) > 0 && pig_centi(v, &t);
   c->show = (uint8_t)kind;
   b0 = kind == PIG_ALERT ? "TOO COLD" : kind == PIG_TEST ? "TEST" : kind == PIG_FAULT ? "SENSOR"
-     : kind == PIG_CLEAR ? "TEMP OK" : "BT LINK";
+     : kind == PIG_CLEAR ? "TEMP OK" : kind == PIG_BEAT ? "HEARTBEAT" : "BT LINK";
   if (kind == PIG_FAULT) b1 = "FAULT";
   else if (kind == PIG_LOST) b1 = "LOST!";
-  else if (kind == PIG_LINK) b1 = "OK";
+  else if (kind == PIG_LINK || kind == PIG_BEAT) b1 = "OK";
   *put(c->big[0], b0) = 0;
   p = c->big[1];
   if (*b1) p = put(p, b1);
@@ -663,7 +710,7 @@ static void audio_off(pig_t *c, audio_saved_t *s) {
 typedef struct {
   pig_t *c;
   uint32_t blk;                     /* blocks (ms) since the ring began */
-  int lit, bl, alarm, cut, stale;
+  int lit, bl, alarm, cut, stale, one;   /* one: a single 100 ms flash, not the strobe (a ping) */
 } ring_t;
 
 /* once a block: the strobe; in an alarm also the backlight, the receiver (every 4th block, with
@@ -671,7 +718,7 @@ typedef struct {
 static int ring_block(ring_t *r) {
   pig_t *c = r->c;
   uint32_t b = r->blk++;
-  int lit = (int)((b & (2u * PIG_STROBE_MS - 1u)) < PIG_STROBE_MS), bl;
+  int lit = r->one ? (int)(b < 100u) : (int)((b & (2u * PIG_STROBE_MS - 1u)) < PIG_STROBE_MS), bl;
   if (lit != r->lit) {
     wr(lit ? GPIOB_BSRR : GPIOB_BRR, LIGHT);
     r->lit = lit;
@@ -730,7 +777,8 @@ static void ring_pause(ring_t *r, uint32_t ms) {
 
 static const char *calls(int kind) {
   return kind == PIG_ALERT ? PIG_RING_ALERT : kind == PIG_FAULT ? PIG_RING_FAULT
-       : kind == PIG_TEST ? PIG_RING_TEST : kind == PIG_LOST ? PIG_RING_LOST : PIG_RING_CLEAR;
+       : kind == PIG_TEST ? PIG_RING_TEST : kind == PIG_LOST ? PIG_RING_LOST
+       : kind == PIG_NOBEAT ? PIG_RING_NOBEAT : kind == PIG_BEAT ? PIG_RING_BEAT : PIG_RING_CLEAR;
 }
 
 static void ring_calls(ring_t *r, const char *s) {
@@ -738,27 +786,31 @@ static void ring_calls(ring_t *r, const char *s) {
     if (*s == 'W') ring_call(r, WK_WHEEK);
     else if (*s == 'L') ring_call(r, WK_LONG);
     else if (*s == 'C') ring_call(r, WK_CHUT);
+    else if (*s == 'P') ring_call(r, WK_PING);
+    else if (*s == 'R') ring_call(r, WK_PURR);
     else if (*s == '_') ring_pause(r, 100);
     else if (*s == '|') ring_pause(r, 500);
   }
 }
 
 static void ring_init(ring_t *r, pig_t *c, int alarm) {
-  r->c = c, r->blk = 0, r->lit = 0, r->bl = 1, r->alarm = alarm, r->cut = 0, r->stale = 0;
+  r->c = c, r->blk = 0, r->lit = 0, r->bl = 1, r->alarm = alarm, r->cut = 0, r->stale = 0, r->one = 0;
 }
 
-/* a CLEAR or LINK OK: its calls once */
+/* a CLEAR, LINK OK or HEARTBEAT OK: its calls once; a ping (kind PIG_NONE): one sonar ping and
+   one flash */
 static void ring_once(pig_t *c, int kind) {
   audio_saved_t sv;
   ring_t r;
   char *p;
   ring_init(&r, c, 0);
+  r.one = !kind;
   if (c->api->level >= 7) c->api->led(1);
   audio_on(c, &sv);
-  ring_calls(&r, calls(kind));
+  ring_calls(&r, kind ? calls(kind) : "P");
   audio_off(c, &sv);
   if (c->api->level >= 7) c->api->led(0);
-  p = put(put(c->ln, "pig ring "), pig_word(kind));
+  p = put(put(c->ln, "pig ring "), kind ? kword(kind) : "PING");
   say(c, p);
 }
 
@@ -771,7 +823,7 @@ static void alarm(pig_t *c, int kind) {
   int light = -1;
   char *p;
   c->alarm = (uint8_t)kind, c->step = 0, c->k_last = 0xFF, c->way = 0, c->peak = -160;
-  p = put(put(c->ln, "pig alarm "), pig_word(kind));
+  p = put(put(c->ln, "pig alarm "), kword(kind));
   say(c, p);
   screen(c);
   if (api->level >= 7) api->led(1);
@@ -790,7 +842,7 @@ static void alarm(pig_t *c, int kind) {
   wr(GPIOF_BSRR, BACKLIGHT);
   if (light >= 0) api->setting(KM_SET_LIGHT, light, 0);
   if (api->level >= 7) api->led(0);
-  p = put(put(c->ln, "pig quiet "), pig_word(c->alarm));
+  p = put(put(c->ln, "pig quiet "), kword(c->alarm));
   p = dec(put(p, " ms="), api->ms() - t0);
   if (!r.cut) p = put(p, " bench");
   say(c, p);
@@ -810,6 +862,13 @@ static int heard(pig_t *c) {
   uint32_t now = api->ms();
   char *p;
   c->way = 0, c->peak = -160;
+  if (kind) {                       /* any packet of ours: a heartbeat */
+    c->t_beat = c->t_heard = now;
+    if (c->lost) {
+      c->lost = 0, c->back = 1, c->redraw = 1;
+      say(c, put(c->ln, "pig beat ok"));
+    }
+  }
   if (!kind) {
     p = put(c->ln, "pig other ");
     *p++ = c->in[1] == ML_ECHO ? 'E' : c->in[1] == ML_DATA ? 'D' : '?';
@@ -836,15 +895,68 @@ static int heard(pig_t *c) {
   p = put(c->ln, "pig t ");
   for (i = PIG_TAG_LEN; i < n && i < PIG_TAG_LEN + 50; i++) *p++ = (char)c->in[4 + i];
   say(c, p);
+  if (kind == PIG_BEAT && !c->back) {   /* an ordinary heartbeat: counted, the screen kept */
+    p = hex2(put(hex2(put(c->small, "RX "), c->n_rx), "  RINGS "), c->n_rings);
+    *p = 0;
+    c->redraw = 1;
+    return PIG_NONE;
+  }
+  c->back = 0;
   show(c, kind);
   if (c->alarm && kind != c->alarm && !latched(kind)) {
     p = put(c->small, "RINGING: ");
     p = put(p, c->alarm == PIG_ALERT ? "TOO COLD" : c->alarm == PIG_FAULT ? "SENSOR FAULT"
-             : c->alarm == PIG_LOST ? "BT LINK LOST" : "TEST");
+             : c->alarm == PIG_LOST ? "BT LINK LOST" : c->alarm == PIG_NOBEAT ? "HEARTBEAT?" : "TEST");
     *p = 0;
   }
   return kind;
 }
+
+#if PIG_WATCH
+/* the screen while no heartbeat comes: NO BEAT (or HEARTBEAT?) and the minutes since the last */
+static void beat_show(pig_t *c, uint32_t now, int alarm_now) {
+  uint32_t ms = now - c->t_heard, min = 0;
+  char *p;
+  while (ms >= 60000u) {
+    ms -= 60000u, min++;
+    __asm__("" : "+r"(ms));        /* keeps clang from making this a divide (no libgcc here) */
+  }
+  *put(c->big[0], alarm_now ? "HEARTBEAT?" : "NO BEAT") = 0;
+  *put(dec(c->big[1], min), " MIN") = 0;
+  p = put(c->small, "LAST ");
+  p = put(p, c->show ? kword(c->show) : "NONE");
+  *p = 0;
+}
+
+/* the heartbeat's clock: the icon and a ping every 15 s from 6 minutes, the alarm at 12 */
+static void beat_watch(pig_t *c) {
+  const k6_api_t *api = c->api;
+  uint32_t now = api->ms(), el = now - c->t_beat;
+  char *p;
+  if (el < PIG_BEAT_PING_MS) return;
+  if (!c->lost) {
+    c->lost = 1;
+    c->t_ping = now - PIG_PING_EVERY_MS;
+    p = dec(put(c->ln, "pig beat lost ms="), el);
+    say(c, p);
+  }
+  if (el >= PIG_BEAT_ALARM_MS) {
+    beat_show(c, now, 1);
+    alarm(c, PIG_NOBEAT);
+    c->t_beat = c->t_ping = api->ms();   /* silenced: the clock starts again */
+    beat_show(c, c->t_beat, 0);
+    screen(c);
+    return;
+  }
+  if (now - c->t_ping >= PIG_PING_EVERY_MS) {
+    c->t_ping = now;
+    beat_show(c, now, 0);
+    screen(c);
+    ring_once(c, PIG_NONE);
+    rf_arm(c);                      /* (the ping left the receiver unread for a second) */
+  }
+}
+#endif
 
 __attribute__((noinline)) static int run(const k6_api_t *api, pig_t *c) {
   uint32_t t0, held_t = 0;
@@ -875,6 +987,7 @@ __attribute__((noinline)) static int run(const k6_api_t *api, pig_t *c) {
   *put(c->small, "RX 00  RINGS 00") = 0;
   screen(c);
   t0 = api->ms();
+  c->t_beat = c->t_heard = t0;      /* the heartbeat's clock runs from the start */
   while (PIG_STAY || !PIG_SECONDS || api->ms() - t0 < PIG_SECONDS * 1000u) {
     if (api->key_down()) {          /* (also runs the backlight's idle time) */
       if (c->release) held = 0;     /* the keys that silenced an alarm: let go first */
@@ -897,8 +1010,16 @@ __attribute__((noinline)) static int run(const k6_api_t *api, pig_t *c) {
       if (lv > c->peak) c->peak = lv;
     }
     c->way = (uint8_t)rf_poll(c, 1);
+#if PIG_WATCH
+    if (!c->way) {
+      beat_watch(c);
+      continue;
+    }
+#else
     if (!c->way) continue;
+#endif
     kind = heard(c);
+    if (!kind && c->redraw) screen(c);   /* a heartbeat: its count on the small line */
     if (latched(kind)) {
       alarm(c, kind);
     } else if (kind) {
