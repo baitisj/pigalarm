@@ -10,6 +10,7 @@ idf_component_register(
         ntfy_client.c
         ble_bms.c
         ble_nus_client.c
+        bms_eco.c
         bms_jbd.c
         ui_icons.c
         ui_main.c

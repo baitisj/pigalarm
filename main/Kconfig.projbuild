@@ -174,8 +174,8 @@ menu "PigAlarm Configuration"
             default y
             help
                 Every PIGALARM_BMS_POLL_SEC the P4 connects to the battery's BMS (JBD protocol,
-                service FF00), reads its state of charge and disconnects, beside its link to the
-                Mini. The charge rides the heartbeat (B=) and a low charge sends BATT LOW.
+                service FF00, or Eco-Worthy's BMC board, service 0001), reads its state of charge
+                and disconnects, beside its link to the Mini. The charge rides the heartbeat (B=) and a low charge sends BATT LOW.
 
         config PIGALARM_BMS_NAME
             string "Battery's advertised name (optional)"
@@ -197,11 +197,14 @@ menu "PigAlarm Configuration"
         config PIGALARM_BMS_ADDR_SHA256
             string "SHA-256 of the battery's address (optional)"
             depends on PIGALARM_BMS_ENABLE
-            default "13fc58671b3b85ebd6b85fadd5a0d6fbc9f21db139d7240fe653c36daa307e72"
+            default "f14eb35895bbb9a7de17d9b61c77c4555e2c5ee8d21dc06651353d14c811b9d1"
             help
                 sha256 of "AA:BB:CC:DD:EE:FF" (upper case): matches the battery by its address
                 without writing the address into this public repository. The default is the
-                repeater's battery, BATT_29C3 (its sha256 matched it on hamlet, bms-scan-4).
+                repeater's battery from 2026-12-15 evening, BATT_46B0 (an Eco-Worthy BMC board
+                advertising "ECO46B0"; its sha256 matched it on hamlet, bms46-2). The one before,
+                BATT_29C3 (JBD), is
+                13fc58671b3b85ebd6b85fadd5a0d6fbc9f21db139d7240fe653c36daa307e72.
 
         config PIGALARM_BMS_POLL_SEC
             int "Seconds between battery reads"

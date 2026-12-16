@@ -42,7 +42,7 @@ The P4 doesn't subscribe to these yet. They're there for bench work (nRF Connect
 
 ## The repeater battery (BMS over BLE)
 
-The P4 also reads the repeater battery's BMS (`main/ble_bms.c`, `main/bms_jbd.c`): every
+The P4 also reads the repeater battery's BMS (`main/ble_bms.c`, `main/bms_jbd.c`, `main/bms_eco.c`): every
 `CONFIG_PIGALARM_BMS_POLL_SEC` (120 s) it connects as a second central link beside the Mini, finds
 the JBD service (`FF00`: notify `FF01`, write `FF02`; or `FF06`/`FF07`/`FF08`), enables
 notifications, writes the basic-information request `DD A5 03 00 FF FD 77`, reads the state of
@@ -53,7 +53,18 @@ name (`CONFIG_PIGALARM_BMS_NAME`, empty by default); the address is given in ful
 so the address stays out of this public repository). Hamlet's first read (job bms-scan-4,
 2026-12-15) confirmed the JBD service and request: hardware `DP04S007L4S120A`, 4 cells, one
 temperature sensor, a 34-byte basic answer. The read request is the only thing it ever
-writes to the battery. Hamlet reads the same battery with the bench runner's `ble.bms` step
+writes to the battery.
+
+Jeff's batteries carry two different BMS boards. The repeater's from 2026-12-15 evening
+(BATT_46B0) is Eco-Worthy's newer BMC board (`main/bms_eco.c`, `BMC-04S001`): it advertises
+`ECO` and the last four digits of its address, and has service `0001` (write `0002`, notify
+`0003`), no `FF00`. Frames are `AA cmd len data sum_lo sum_hi` (16-bit sum of cmd, len and data).
+The P4 sends the handshake `AA 00 00 00 00`, then the battery request `AA 21 00 21 00` (u32 mV,
+s32 mA, SOC %, health %, u32 mAh remaining and full, u16 cycles, signed whole-degree
+temperatures) and the status request `AA 20 00 20 00` (MOSFETs, alarms), and disconnects.
+Hamlet's read (job bms46-2): 79 %, 13.27 V, cells 3.32 V, 116.1 of 147.4 Ah. The P4 uses
+whichever of the two services the battery has (JBD first) and asks for a larger ATT MTU, so
+an answer longer than 20 bytes comes whole. Hamlet reads the same battery with the bench runner's `ble.bms` step
 (blowfang `tools/bench_bms.py`). On the Mini, `B=` rides its 5-minute beat: `PIG BEAT TEMP=21.50 U=F B=87`.
 
 ## On the Air
