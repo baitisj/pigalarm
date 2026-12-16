@@ -21,6 +21,7 @@ typedef struct {
     uint16_t screensaver_s;     /* Seconds idle before the screen turns off; 0 = never */
     uint8_t brightness_pct;     /* Backlight brightness, 10..100 % */
     uint8_t batt_low_pct;       /* Repeater battery alarm at or below this charge, 0..90 % (0: off) */
+    uint16_t batt_low_cv;       /* ... or at or below this pack voltage, 1/100 V, 0 or 900..1400 (0: off) */
     uint32_t boot_count;        /* Boots since NVS was last erased (shows settings persist) */
 } pigalarm_settings_t;
 
@@ -68,6 +69,15 @@ esp_err_t app_config_set_realert_s(uint32_t seconds);
 esp_err_t app_config_set_batt_low_pct(uint8_t percent);
 
 #define PIGALARM_BATT_LOW_MAX_PCT 90
+
+/**
+ * Update the low-battery voltage alarm (hundredths of a volt; 0 = off, else clamped to 9.00..14.00 V)
+ * and persist to NVS.
+ */
+esp_err_t app_config_set_batt_low_cv(uint16_t cv);
+
+#define PIGALARM_BATT_LOW_MIN_CV 900
+#define PIGALARM_BATT_LOW_MAX_CV 1400
 
 #define PIGALARM_REALERT_MIN_S 30
 #define PIGALARM_REALERT_MAX_S 1200

@@ -27,6 +27,7 @@ typedef struct {
     char last_event_msg[96];
     bool batt_low;              /* the repeater battery's alarm is on (BATT LOW sent) */
     int16_t batt_soc;           /* its last fresh state of charge, %, or -1 */
+    uint16_t batt_cv;           /* and its pack voltage then, 1/100 V */
 } alert_snapshot_t;
 
 /**
@@ -48,8 +49,9 @@ void alert_manager_on_link_ready(void);
 
 /**
  * A repeater battery poll's result (ble_bms.c, from the NimBLE host task; it only queues): BATT LOW
- * when the charge is at or under the Settings threshold, BATT OK once it is back over threshold +
- * CONFIG_PIGALARM_BATT_HYST_PCT, BATT LOW again every alarm repeat interval unless silenced.
+ * when the charge or the pack voltage is at or under its Settings threshold (batt_alarm.h), BATT OK
+ * once both are back over threshold + hysteresis, BATT LOW again every alarm repeat interval
+ * unless silenced.
  */
 void alert_manager_process_battery(const ble_bms_status_t *status);
 

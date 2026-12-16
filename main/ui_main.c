@@ -121,6 +121,24 @@ static const char *BATT_MAP[] = {
     "40 %",
     "",
 };
+static const uint16_t BATTV_CHOICES_CV[] = {
+    0,
+    1150,
+    1180,
+    1200,
+    1220,
+    1240,
+};
+static const char *BATTV_MAP[] = {
+    "Off",
+    "11.5 V",
+    "11.8 V",
+    "\n",
+    "12.0 V",
+    "12.2 V",
+    "12.4 V",
+    "",
+};
 static const char *UNIT_MAP[] = {
     "°C",
     "°F",
@@ -133,6 +151,7 @@ static lv_obj_t *s_btnm_saver = NULL;
 static lv_obj_t *s_btnm_unit = NULL;
 static lv_obj_t *s_btnm_realert = NULL;
 static lv_obj_t *s_btnm_batt = NULL;
+static lv_obj_t *s_btnm_battv = NULL;
 static lv_obj_t *s_lbl_batt_now = NULL;
 static lv_obj_t *s_lbl_settings_note = NULL;
 
@@ -248,6 +267,16 @@ static void on_batt_choice(lv_event_t *e)
     }
 }
 
+static void on_battv_choice(lv_event_t *e)
+{
+    (void)e;
+    uint32_t i = lv_buttonmatrix_get_selected_button(s_btnm_battv);
+    if (i < sizeof(BATTV_CHOICES_CV) / sizeof(BATTV_CHOICES_CV[0])) {
+        app_config_set_batt_low_cv(BATTV_CHOICES_CV[i]);
+        ui_refresh(NULL);
+    }
+}
+
 /* the Settings screen's line under the battery alarm: what the battery said last */
 static void batt_now_label(void)
 {
@@ -309,6 +338,14 @@ static void on_open_settings(lv_event_t *e)
             lv_buttonmatrix_set_button_ctrl(s_btnm_batt, i, LV_BUTTONMATRIX_CTRL_CHECKED);
         } else {
             lv_buttonmatrix_clear_button_ctrl(s_btnm_batt, i, LV_BUTTONMATRIX_CTRL_CHECKED);
+        }
+    }
+    size_t nv = sizeof(BATTV_CHOICES_CV) / sizeof(BATTV_CHOICES_CV[0]);
+    for (size_t i = 0; i < nv; i++) {
+        if (BATTV_CHOICES_CV[i] == cfg.batt_low_cv) {
+            lv_buttonmatrix_set_button_ctrl(s_btnm_battv, i, LV_BUTTONMATRIX_CTRL_CHECKED);
+        } else {
+            lv_buttonmatrix_clear_button_ctrl(s_btnm_battv, i, LV_BUTTONMATRIX_CTRL_CHECKED);
         }
     }
     batt_now_label();
@@ -476,7 +513,8 @@ static void ui_refresh(lv_timer_t *timer)
         char bb[16];
         lv_obj_t *bl = lv_obj_get_child(s_badge_batt, 0);
         if (snap.batt_soc >= 0) {
-            snprintf(bb, sizeof(bb), "BATT %d%%", (int)snap.batt_soc);
+            snprintf(bb, sizeof(bb), "%u.%uV %d%%", snap.batt_cv / 100u, (snap.batt_cv % 100u) / 10u,
+                     (int)snap.batt_soc);
             lv_obj_set_style_bg_color(s_badge_batt, snap.batt_low ? COL_ALARM : COL_OK, 0);
         } else {
             snprintf(bb, sizeof(bb), "BATT --");
@@ -729,25 +767,34 @@ static void settings_create(lv_obj_t *scr)
 
     /* Repeater battery alarm */
     lv_obj_t *card_bt = create_card(s_settings, 24, 1150, 672, 340);
-    create_card_title(card_bt, "REPEATER BATTERY ALARM");
+    create_card_title(card_bt, "REPEATER BATTERY ALARM: CHARGE");
     s_lbl_batt_now = lv_label_create(card_bt);
     lv_label_set_text(s_lbl_batt_now, "");
     lv_obj_set_style_text_font(s_lbl_batt_now, &lv_font_montserrat_18, 0);
     lv_obj_set_style_text_color(s_lbl_batt_now, COL_ACCENT, 0);
     lv_obj_align(s_lbl_batt_now, LV_ALIGN_TOP_LEFT, 0, 36);
     lv_obj_t *sub_bt = lv_label_create(card_bt);
-    lv_label_set_text(sub_bt, "BATT LOW to the K6 and ntfy at or below this charge.");
+    lv_label_set_text(sub_bt, "BATT LOW at or below the BMS's charge (it can drift).");
     lv_obj_set_style_text_font(sub_bt, &lv_font_montserrat_18, 0);
     lv_obj_set_style_text_color(sub_bt, COL_MUTED, 0);
     lv_obj_align(sub_bt, LV_ALIGN_TOP_LEFT, 0, 66);
     s_btnm_batt = create_choice(card_bt, BATT_MAP, 170, on_batt_choice);
+
+    lv_obj_t *card_bv = create_card(s_settings, 24, 1510, 672, 300);
+    create_card_title(card_bv, "REPEATER BATTERY ALARM: VOLTAGE");
+    lv_obj_t *sub_bv = lv_label_create(card_bv);
+    lv_label_set_text(sub_bv, "BATT LOW at or below this pack voltage (12.0 V = 3.0 V a cell).");
+    lv_obj_set_style_text_font(sub_bv, &lv_font_montserrat_18, 0);
+    lv_obj_set_style_text_color(sub_bv, COL_MUTED, 0);
+    lv_obj_align(sub_bv, LV_ALIGN_TOP_LEFT, 0, 36);
+    s_btnm_battv = create_choice(card_bv, BATTV_MAP, 170, on_battv_choice);
 
     s_lbl_settings_note = lv_label_create(s_settings);
     lv_label_set_text(s_lbl_settings_note, "");
     lv_obj_set_style_text_font(s_lbl_settings_note, &lv_font_montserrat_18, 0);
     lv_obj_set_style_text_color(s_lbl_settings_note, COL_MUTED, 0);
     lv_obj_set_style_text_align(s_lbl_settings_note, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_align(s_lbl_settings_note, LV_ALIGN_TOP_MID, 0, 1510);
+    lv_obj_align(s_lbl_settings_note, LV_ALIGN_TOP_MID, 0, 1830);
 }
 
 void ui_main_init(void)

@@ -9,6 +9,7 @@
                           saved in NVS as the touchscreen's arrows save it)
      pig show             (also the repeater battery's last read: charge, volts, amps, age)
      pig batt PCT         the low-battery alarm, 0 (off) to 90 %, e.g. "pig batt 10" (saved in NVS)
+     pig battv V          the low-voltage alarm, 0 (off) or 9.00 to 14.00 V, e.g. "pig battv 12.0"
      pig state            send the current state once over Bluetooth (ALERT, FAULT, or CLEAR with
                           the last reading, and BATT LOW while the battery is low), for a receiver
                           that missed a CLEAR
@@ -40,9 +41,10 @@ static void show(void)
 {
     pigalarm_settings_t cfg;
     app_config_get(&cfg);
-    ESP_LOGI(TAG, "settings: threshold=%.1f C, hysteresis=%.1f C, realert=%lu s, batt alarm=%u%%, boot=%lu",
+    ESP_LOGI(TAG, "settings: threshold=%.1f C, hysteresis=%.1f C, realert=%lu s, batt alarm=%u%% / %u.%02u V, boot=%lu",
              decic_to_c(cfg.threshold_decic), decic_to_c(cfg.hysteresis_decic),
-             (unsigned long)cfg.realert_s, (unsigned)cfg.batt_low_pct, (unsigned long)cfg.boot_count);
+             (unsigned long)cfg.realert_s, (unsigned)cfg.batt_low_pct,
+             (unsigned)cfg.batt_low_cv / 100u, (unsigned)cfg.batt_low_cv % 100u, (unsigned long)cfg.boot_count);
     ble_bms_status_t b;
     ble_bms_get_status(&b);
     if (!b.enabled) {
@@ -81,6 +83,16 @@ static void handle(const char *ln)
         }
         esp_err_t err = app_config_set_threshold_decic((int32_t)lroundf(c * 10.0f));
         ESP_LOGI(TAG, "pig thresh %.1f C: %s", c, esp_err_to_name(err));
+        show();
+    } else if (strncmp(ln, "pig battv ", 10) == 0) {
+        char *end;
+        float v = strtof(ln + 10, &end);
+        if (end == ln + 10 || *end != '\0' || !(v == 0.0f || (v >= 9.0f && v <= 14.0f))) {
+            ESP_LOGW(TAG, "pig battv: the low-voltage alarm in volts, 0 (off) or 9.00 to 14.00, e.g. pig battv 12.0");
+            return;
+        }
+        esp_err_t err = app_config_set_batt_low_cv((uint16_t)lroundf(v * 100.0f));
+        ESP_LOGI(TAG, "pig battv %.2f V: %s", v, esp_err_to_name(err));
         show();
     } else if (strncmp(ln, "pig batt ", 9) == 0) {
         char *end;
@@ -136,7 +148,7 @@ void bench_console_start(void)
         return;
     }
     xTaskCreate(console_task, "bench_con", 3072, NULL, 2, NULL);
-    ESP_LOGI(TAG, "bench console on UART%d: pig show, pig thresh C, pig batt PCT, pig state", CON_UART);
+    ESP_LOGI(TAG, "bench console on UART%d: pig show, pig thresh C, pig batt PCT, pig battv V, pig state", CON_UART);
 }
 #else
 void bench_console_start(void)

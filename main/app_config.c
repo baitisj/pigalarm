@@ -16,6 +16,7 @@ static const char *KEY_BRIGHT = "bright";
 static const char *KEY_BOOTS = "boots";
 static const char *KEY_REALERT = "realert_s";
 static const char *KEY_BATT_LOW = "batt_low";
+static const char *KEY_BATT_LOW_CV = "batt_low_cv";
 
 static SemaphoreHandle_t s_lock = NULL;
 static pigalarm_settings_t s_settings = {
@@ -30,6 +31,7 @@ static pigalarm_settings_t s_settings = {
     .screensaver_s = CONFIG_PIGALARM_SCREENSAVER_SEC,
     .brightness_pct = CONFIG_PIGALARM_BRIGHTNESS_PCT,
     .batt_low_pct = CONFIG_PIGALARM_BATT_LOW_PCT,
+    .batt_low_cv = CONFIG_PIGALARM_BATT_LOW_CV,
     .boot_count = 0,
 };
 
@@ -92,6 +94,10 @@ esp_err_t app_config_init(void)
         if (nvs_get_u8(nvs, KEY_BATT_LOW, &val_u8) == ESP_OK && val_u8 <= PIGALARM_BATT_LOW_MAX_PCT) {
             s_settings.batt_low_pct = val_u8;
         }
+        if (nvs_get_u16(nvs, KEY_BATT_LOW_CV, &val_u16) == ESP_OK &&
+            (val_u16 == 0 || (val_u16 >= PIGALARM_BATT_LOW_MIN_CV && val_u16 <= PIGALARM_BATT_LOW_MAX_CV))) {
+            s_settings.batt_low_cv = val_u16;
+        }
         uint32_t val_u32 = 0;
         if (nvs_get_u32(nvs, KEY_BOOTS, &val_u32) == ESP_OK) {
             s_settings.boot_count = val_u32;
@@ -111,7 +117,7 @@ esp_err_t app_config_init(void)
     }
 
     ESP_LOGI(TAG, "Loaded settings: boot=%lu (%s), threshold=%.1f C, hysteresis=%.1f C, realert=%lu s, "
-             "unit=%s, screen saver=%u s, brightness=%u%%, battery alarm=%u%%",
+             "unit=%s, screen saver=%u s, brightness=%u%%, battery alarm=%u%% / %u.%02u V",
              (unsigned long)s_settings.boot_count,
              esp_err_to_name(boot_err),
              decic_to_c(s_settings.threshold_decic),
@@ -120,7 +126,8 @@ esp_err_t app_config_init(void)
              s_settings.unit_mode == UNIT_MODE_FREEDOM ? "F" : "C",
              (unsigned)s_settings.screensaver_s,
              (unsigned)s_settings.brightness_pct,
-             (unsigned)s_settings.batt_low_pct);
+             (unsigned)s_settings.batt_low_pct,
+             (unsigned)s_settings.batt_low_cv / 100u, (unsigned)s_settings.batt_low_cv % 100u);
     return ESP_OK;
 }
 
@@ -273,5 +280,33 @@ esp_err_t app_config_set_batt_low_pct(uint8_t percent)
 
     esp_err_t err = save_u8(KEY_BATT_LOW, percent);
     ESP_LOGI(TAG, "Saved battery alarm: %u%% (err=%s)", (unsigned)percent, esp_err_to_name(err));
+    return err;
+}
+
+esp_err_t app_config_set_batt_low_cv(uint16_t cv)
+{
+    if (cv != 0 && cv < PIGALARM_BATT_LOW_MIN_CV) {
+        cv = PIGALARM_BATT_LOW_MIN_CV;
+    } else if (cv > PIGALARM_BATT_LOW_MAX_CV) {
+        cv = PIGALARM_BATT_LOW_MAX_CV;
+    }
+    if (s_lock) {
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+    }
+    s_settings.batt_low_cv = cv;
+    if (s_lock) {
+        xSemaphoreGive(s_lock);
+    }
+
+    nvs_handle_t nvs;
+    esp_err_t err = nvs_open(NVS_NAMESPACE, NVS_READWRITE, &nvs);
+    if (err == ESP_OK) {
+        err = nvs_set_u16(nvs, KEY_BATT_LOW_CV, cv);
+        if (err == ESP_OK) {
+            err = nvs_commit(nvs);
+        }
+        nvs_close(nvs);
+    }
+    ESP_LOGI(TAG, "Saved battery voltage alarm: %u.%02u V (err=%s)", cv / 100u, cv % 100u, esp_err_to_name(err));
     return err;
 }

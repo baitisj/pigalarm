@@ -37,8 +37,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # main/'s parts that need no ESP-IDF, on the PC (seconds): the repeater battery's JBD protocol.
-  # Add a test as one line.
+  # main/'s parts that need no ESP-IDF, on the PC (seconds): the repeater battery's JBD protocol
+  # and its alarm. Add a test as one step.
   host-tests:
     runs-on: ubuntu-24.04
     steps:
@@ -49,6 +49,12 @@ jobs:
             test/host/bms_jbd_test.c \
             main/bms_jbd.c
           ./bms_jbd_test
+      - name: batt_alarm
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror -I main -o batt_alarm_test \
+            test/host/batt_alarm_test.c \
+            main/batt_alarm.c
+          ./batt_alarm_test
 
   build:
     runs-on: ubuntu-24.04

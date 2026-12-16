@@ -63,6 +63,19 @@ int main(void)
     got = bms_jbd_framer_feed(&f, NULL, 0, frame);
     check(got == n && bms_jbd_parse_basic(frame, got, &b) && b.soc_pct == 80, "then the basic one");
 
+    {
+        /* the repeater battery itself (hamlet, job bms-scan-4, 2026-12-15): DP04S007L4S120A */
+        uint8_t real[64];
+        size_t rn = unhex("dd0300220488000037cf3a9800003138000000000000665f0304010b230000003a9837cf0000fa3e77", real);
+        bms_jbd_framer_reset(&f);
+        got = bms_jbd_framer_feed(&f, real, 20, frame);
+        got = got ? got : bms_jbd_framer_feed(&f, real + 20, rn - 20, frame);
+        check(got == rn && bms_jbd_parse_basic(frame, got, &b), "the real battery's answer (34 data bytes) parses");
+        check(b.soc_pct == 95 && b.voltage_cv == 1160 && b.current_ca == 0 && b.remaining_cah == 14287 &&
+                  b.full_cah == 15000 && b.cells == 4 && b.n_temps == 1 && b.temps_dc[0] == 120 && b.fets == 3,
+              "95 %, 11.60 V, 0 A, 142.87 of 150.00 Ah, 4 cells, 12.0 C, FETs on");
+    }
+
     raw[10] ^= 1;
     bms_jbd_framer_reset(&f);
     check(bms_jbd_framer_feed(&f, raw, n, frame) == 0, "a bad checksum is dropped");

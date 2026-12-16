@@ -23,8 +23,8 @@ All commands are ASCII, newline-terminated (`\n`), and always use **MKS (°C)** 
 | `CLEAR TEMP=3.40 U=F\n` | Alarm condition cleared (sensor healthy & above hysteresis) | Sends `PIG CLEAR ...`; the K6 chirps once |
 | `TEST TEMP=21.50 U=F\n` | Manual "Test Alert" pressed on touchscreen | Sends `PIG TEST ...`; the K6 shows TEST with the temperature and rings until `*` then `#` are held 3 s each |
 | `HB TEMP=21.50 U=F R=900 B=87\n` | Heartbeat: every 60 s while the link is up, and once right after NUS discovery. `R` is the alarm repeat interval in seconds (30 to 1200), set on the P4's Settings screen. `B` is the repeater battery's state of charge in % from its BMS (`NA`: no fresh reading; left out when no battery is configured) | Nothing on air. Any line from the P4 resets the Mini's 2-minute watchdog; after 120 s of silence it sends `PIG LOST BT` (and again every `R` seconds from the last heartbeat, 900 if none, while the outage lasts), which the K6 rings until `*` then `#` are held 3 s each; `PIG LINK OK` once the P4 is back, which the K6 chirps once |
-| `BATT LOW SOC=9 MIN=10 V=12.85\n` | The repeater battery's charge (`SOC`, %) is at or below the alarm set on the P4's Settings screen (`MIN`, default 10 %; `V` the pack voltage). Again every `R` seconds while it lasts, unless silenced on the P4 | Sends `PIG BATT LOW ...`; the K6 rings it like an alert (K6 screens: the K6 relay thread) |
-| `BATT OK SOC=16 MIN=10 V=13.20\n` | The charge is back above `MIN` + 5 % | Sends `PIG BATT OK ...`; the K6 chirps once |
+| `BATT LOW SOC=9 MIN=10 V=12.85\n`<br>`BATT LOW SOC=95 V=11.60 VMIN=12.00\n` | The repeater battery's charge (`SOC`, %) is at or below the alarm set on the P4's Settings screen (`MIN`, default 10 %), or its pack voltage (`V`) is at or below the voltage alarm (`VMIN`, default 12.00 V; the line then carries `VMIN` instead of `MIN`). The BMS's charge is a coulomb count that drifts: on 2026-12-15 it read 95 % at 11.60 V. Again every `R` seconds while it lasts, unless silenced on the P4 | Sends `PIG BATT LOW ...`; the K6 rings it like an alert (K6 screens: the K6 relay thread) |
+| `BATT OK SOC=16 MIN=10 V=13.20\n` | The charge is back above `MIN` + 5 % and the voltage above `VMIN` + 0.80 V | Sends `PIG BATT OK ...`; the K6 chirps once |
 
 ## Replies from the Mini (NUS TX notifications)
 
@@ -47,9 +47,12 @@ The P4 also reads the repeater battery's BMS (`main/ble_bms.c`, `main/bms_jbd.c`
 the JBD service (`FF00`: notify `FF01`, write `FF02`; or `FF06`/`FF07`/`FF08`), enables
 notifications, writes the basic-information request `DD A5 03 00 FF FD 77`, reads the state of
 charge from the answer and disconnects at once, so the phone app can still connect in between.
-It finds the battery by its advertised name (`CONFIG_PIGALARM_BMS_NAME`, `BATT_29C3`) or by its
-address, given in full (`CONFIG_PIGALARM_BMS_ADDR`) or as a sha256 (`CONFIG_PIGALARM_BMS_ADDR_SHA256`,
-so the address stays out of this public repository). The read request is the only thing it ever
+It finds the battery by its address (the battery advertises its BMS model, `DP04S007L4S120A`, which
+Jeff's other Eco-Worthy batteries share, not the `BATT_29C3` the app shows), or by an advertised
+name (`CONFIG_PIGALARM_BMS_NAME`, empty by default); the address is given in full (`CONFIG_PIGALARM_BMS_ADDR`) or as a sha256 (`CONFIG_PIGALARM_BMS_ADDR_SHA256`,
+so the address stays out of this public repository). Hamlet's first read (job bms-scan-4,
+2026-12-15) confirmed the JBD service and request: hardware `DP04S007L4S120A`, 4 cells, one
+temperature sensor, a 34-byte basic answer. The read request is the only thing it ever
 writes to the battery. Hamlet reads the same battery with the bench runner's `ble.bms` step
 (blowfang `tools/bench_bms.py`). On the Mini, `B=` rides its 5-minute beat: `PIG BEAT TEMP=21.50 U=F B=87`.
 

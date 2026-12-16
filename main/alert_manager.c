@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "app_config.h"
+#include "batt_alarm.h"
 #include "ble_nus_client.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -32,9 +33,10 @@ typedef struct {
     float threshold_c;
     bool is_realert;
     bool ble_only;          /* the link came back: resend over BLE, no new ntfy push */
-    uint8_t batt_soc;       /* BATT: state of charge, %, its alarm threshold and pack voltage */
-    uint8_t batt_min;
+    uint8_t batt_soc;       /* BATT: state of charge, %, pack voltage, limits, which one tripped */
     uint16_t batt_cv;
+    batt_limits_t batt_lim;
+    bool batt_by_volts;
 } dispatch_job_t;
 
 static SemaphoreHandle_t s_lock = NULL;
@@ -53,6 +55,7 @@ static alert_snapshot_t s_snap = {
 };
 static int64_t s_batt_alert_us = 0;
 static uint16_t s_batt_cv = 0;
+static bool s_batt_by_volts = false;    /* the voltage (not the charge) tripped the alarm */
 
 static float s_trend_buf[PIGALARM_TREND_CAPACITY];
 static size_t s_trend_head = 0;
@@ -182,20 +185,21 @@ static void alert_dispatch_task(void *arg)
             break;
 
         case DISPATCH_BATT_LOW:
-            snprintf(ble_cmd, sizeof(ble_cmd), "BATT LOW SOC=%u MIN=%u V=%u.%02u\n", job.batt_soc,
-                     job.batt_min, job.batt_cv / 100u, job.batt_cv % 100u);
+            batt_alarm_line(ble_cmd, sizeof(ble_cmd), true, job.batt_soc, job.batt_cv, &job.batt_lim,
+                            job.batt_by_volts);
             snprintf(ntfy_title, sizeof(ntfy_title), "%sPigAlarm: REPEATER BATTERY LOW",
                      job.is_realert ? "[RE-ALERT] " : "");
             snprintf(ntfy_body, sizeof(ntfy_body),
-                     "Repeater battery at %u%% (%u.%02u V); the alarm is set at %u%%.", job.batt_soc,
-                     job.batt_cv / 100u, job.batt_cv % 100u, job.batt_min);
+                     "Repeater battery at %u.%02u V, %u%% by its BMS; the alarm is set at %u.%02u V / %u%%.",
+                     job.batt_cv / 100u, job.batt_cv % 100u, job.batt_soc, job.batt_lim.min_cv / 100u,
+                     job.batt_lim.min_cv % 100u, job.batt_lim.min_pct);
             ntfy_tags = "battery,warning";
             ntfy_priority = 4; /* high */
             break;
 
         case DISPATCH_BATT_OK:
-            snprintf(ble_cmd, sizeof(ble_cmd), "BATT OK SOC=%u MIN=%u V=%u.%02u\n", job.batt_soc,
-                     job.batt_min, job.batt_cv / 100u, job.batt_cv % 100u);
+            batt_alarm_line(ble_cmd, sizeof(ble_cmd), false, job.batt_soc, job.batt_cv, &job.batt_lim,
+                            job.batt_by_volts);
             snprintf(ntfy_title, sizeof(ntfy_title), "PigAlarm: Repeater battery OK");
             snprintf(ntfy_body, sizeof(ntfy_body), "Repeater battery back to %u%% (%u.%02u V).",
                      job.batt_soc, job.batt_cv / 100u, job.batt_cv % 100u);
@@ -349,14 +353,26 @@ void alert_manager_process_reading(const bme280_reading_t *reading)
     xSemaphoreGive(s_lock);
 }
 
-static void batt_job_locked(dispatch_job_t *job, dispatch_kind_t kind, uint8_t min_pct, bool realert)
+static batt_limits_t batt_limits(const pigalarm_settings_t *cfg)
+{
+    batt_limits_t lim = {
+        .min_pct = cfg->batt_low_pct,
+        .min_cv = cfg->batt_low_cv,
+        .hyst_pct = CONFIG_PIGALARM_BATT_HYST_PCT,
+        .hyst_cv = CONFIG_PIGALARM_BATT_HYST_CV,
+    };
+    return lim;
+}
+
+static void batt_job_locked(dispatch_job_t *job, dispatch_kind_t kind, const pigalarm_settings_t *cfg, bool realert)
 {
     memset(job, 0, sizeof *job);
     job->kind = kind;
     job->temp_c = NAN;
     job->batt_soc = s_snap.batt_soc < 0 ? 0 : (uint8_t)s_snap.batt_soc;
-    job->batt_min = min_pct;
     job->batt_cv = s_batt_cv;
+    job->batt_lim = batt_limits(cfg);
+    job->batt_by_volts = s_batt_by_volts;
     job->is_realert = realert;
 }
 
@@ -368,7 +384,7 @@ void alert_manager_process_battery(const ble_bms_status_t *status)
     pigalarm_settings_t cfg;
     app_config_get(&cfg);
     const int64_t now_us = esp_timer_get_time();
-    const int min_pct = cfg.batt_low_pct;
+    const batt_limits_t lim = batt_limits(&cfg);
     dispatch_job_t job;
     bool send = false;
 
@@ -381,25 +397,35 @@ void alert_manager_process_battery(const ble_bms_status_t *status)
     const int soc = status->basic.soc_pct;
     s_snap.batt_soc = (int16_t)soc;
     s_batt_cv = status->basic.voltage_cv;
-    if (!s_snap.batt_low && min_pct > 0 && soc <= min_pct) {
+    s_snap.batt_cv = s_batt_cv;
+    const unsigned cv = s_batt_cv;
+    bool by_volts = false;
+    batt_change_t ch = batt_alarm_eval(s_snap.batt_low, (uint8_t)soc, (uint16_t)cv, &lim, &by_volts);
+    if (ch == BATT_GO_LOW) {
         s_snap.batt_low = true;
+        s_batt_by_volts = by_volts;
         s_snap.silenced = false;
         s_snap.alert_count++;
         s_batt_alert_us = now_us;
-        snprintf(s_snap.last_event_msg, sizeof(s_snap.last_event_msg), "REPEATER BATTERY LOW (%d%%)", soc);
-        batt_job_locked(&job, DISPATCH_BATT_LOW, (uint8_t)min_pct, false);
+        snprintf(s_snap.last_event_msg, sizeof(s_snap.last_event_msg), "REPEATER BATTERY LOW (%u.%02u V, %d%%)",
+                 cv / 100u, cv % 100u, soc);
+        batt_job_locked(&job, DISPATCH_BATT_LOW, &cfg, false);
         send = true;
-    } else if (s_snap.batt_low && (min_pct == 0 || soc >= min_pct + CONFIG_PIGALARM_BATT_HYST_PCT)) {
+    } else if (ch == BATT_GO_OK) {
         s_snap.batt_low = false;
-        snprintf(s_snap.last_event_msg, sizeof(s_snap.last_event_msg), "Repeater battery OK (%d%%)", soc);
-        batt_job_locked(&job, DISPATCH_BATT_OK, (uint8_t)min_pct, false);
+        snprintf(s_snap.last_event_msg, sizeof(s_snap.last_event_msg), "Repeater battery OK (%u.%02u V, %d%%)",
+                 cv / 100u, cv % 100u, soc);
+        batt_job_locked(&job, DISPATCH_BATT_OK, &cfg, false);
+        s_batt_by_volts = false;
         send = true;
     } else if (s_snap.batt_low && !s_snap.silenced &&
                now_us - s_batt_alert_us >= (int64_t)cfg.realert_s * 1000000LL) {
+        s_batt_by_volts = by_volts || (s_batt_by_volts && lim.min_cv > 0);
         s_batt_alert_us = now_us;
         s_snap.alert_count++;
-        snprintf(s_snap.last_event_msg, sizeof(s_snap.last_event_msg), "Re-alert: BATTERY LOW (%d%%)", soc);
-        batt_job_locked(&job, DISPATCH_BATT_LOW, (uint8_t)min_pct, true);
+        snprintf(s_snap.last_event_msg, sizeof(s_snap.last_event_msg), "Re-alert: BATTERY LOW (%u.%02u V, %d%%)",
+                 cv / 100u, cv % 100u, soc);
+        batt_job_locked(&job, DISPATCH_BATT_LOW, &cfg, true);
         send = true;
     }
     xSemaphoreGive(s_lock);
@@ -436,7 +462,7 @@ void alert_manager_on_link_ready(void)
     dispatch_job_t bjob;
     bool bsend = false;
     if (s_snap.batt_low && !s_snap.silenced) {
-        batt_job_locked(&bjob, DISPATCH_BATT_LOW, cfg.batt_low_pct, true);
+        batt_job_locked(&bjob, DISPATCH_BATT_LOW, &cfg, true);
         bjob.ble_only = true;
         bsend = true;
     }
@@ -476,7 +502,7 @@ void alert_manager_send_state(void)
     dispatch_job_t bjob;
     bool bsend = s_snap.batt_low;
     if (bsend) {
-        batt_job_locked(&bjob, DISPATCH_BATT_LOW, cfg.batt_low_pct, true);
+        batt_job_locked(&bjob, DISPATCH_BATT_LOW, &cfg, true);
         bjob.ble_only = true;
     }
     xSemaphoreGive(s_lock);
