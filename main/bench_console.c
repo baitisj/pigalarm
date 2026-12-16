@@ -3,14 +3,12 @@
    2026-12-15: the K6 showed TOO COLD at work, "Can you adjust it?").
 
    Lines, ended by CR or LF:
-     pig show             the settings and the boot count (as the boot's "Loaded settings" line)
+     pig show             the settings and the boot count (as the boot's "Loaded settings" line),
+                          then the screen: on or saver, idle time, saver time, brightness, unit
      pig thresh C         the alarm threshold in degrees C, e.g. "pig thresh 12.5" (-40.0 to 60.0,
                           saved in NVS as the touchscreen's arrows save it)
-     pig show             (also the repeater battery's last read: charge, volts, amps, age)
-     pig batt PCT         the low-battery alarm, 0 (off) to 90 %, e.g. "pig batt 10" (saved in NVS)
      pig state            send the current state once over Bluetooth (ALERT, FAULT, or CLEAR with
-                          the last reading, and BATT LOW while the battery is low), for a receiver
-                          that missed a CLEAR
+                          the last reading), for a receiver that missed a CLEAR
    Anything else is answered with "bench_console: unknown". Only the console UART: never over the
    air or Bluetooth. */
 #include "bench_console.h"
@@ -21,12 +19,12 @@
 
 #include "alert_manager.h"
 #include "app_config.h"
-#include "ble_bms.h"
 #include "driver/uart.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "sdkconfig.h"
+#include "ui_main.h"
 
 static const char *TAG = "bench_console";
 
@@ -38,23 +36,16 @@ static void show(void)
 {
     pigalarm_settings_t cfg;
     app_config_get(&cfg);
-    ESP_LOGI(TAG, "settings: threshold=%.1f C, hysteresis=%.1f C, realert=%lu s, batt alarm=%u%%, boot=%lu",
+    ESP_LOGI(TAG, "settings: threshold=%.1f C, hysteresis=%.1f C, realert=%lu s, boot=%lu",
              decic_to_c(cfg.threshold_decic), decic_to_c(cfg.hysteresis_decic),
-             (unsigned long)cfg.realert_s, (unsigned)cfg.batt_low_pct, (unsigned long)cfg.boot_count);
-    ble_bms_status_t b;
-    ble_bms_get_status(&b);
-    if (!b.enabled) {
-        ESP_LOGI(TAG, "battery: none configured");
-    } else if (b.reads == 0) {
-        ESP_LOGI(TAG, "battery: no read yet (fails=%lu%s%s)", (unsigned long)b.fails,
-                 b.last_error[0] ? ", last: " : "", b.last_error);
-    } else {
-        ESP_LOGI(TAG, "battery: %u%% %u.%02u V %ld mA, %s, %lu s ago, reads=%lu fails=%lu%s%s",
-                 b.basic.soc_pct, b.basic.voltage_cv / 100u, b.basic.voltage_cv % 100u,
-                 (long)b.basic.current_ca * 10, b.valid ? "fresh" : "STALE", (unsigned long)b.age_s,
-                 (unsigned long)b.reads, (unsigned long)b.fails, b.last_error[0] ? ", last: " : "",
-                 b.last_error);
-    }
+             (unsigned long)cfg.realert_s, (unsigned long)cfg.boot_count);
+    bool saving;
+    uint32_t idle_ms;
+    ui_main_screen_status(&saving, &idle_ms);
+    ESP_LOGI(TAG, "screen: %s, idle=%lu s, saver=%u s, brightness=%u%%, unit=%s",
+             saving ? "saver" : "on", (unsigned long)(idle_ms / 1000u),
+             (unsigned)cfg.screensaver_s, (unsigned)cfg.brightness_pct,
+             cfg.unit_mode == UNIT_MODE_FREEDOM ? "F" : "C");
 }
 
 static void handle(const char *ln)
@@ -72,17 +63,6 @@ static void handle(const char *ln)
         }
         esp_err_t err = app_config_set_threshold_decic((int32_t)lroundf(c * 10.0f));
         ESP_LOGI(TAG, "pig thresh %.1f C: %s", c, esp_err_to_name(err));
-        show();
-    } else if (strncmp(ln, "pig batt ", 9) == 0) {
-        char *end;
-        long pct = strtol(ln + 9, &end, 10);
-        if (end == ln + 9 || *end != '\0' || pct < 0 || pct > PIGALARM_BATT_LOW_MAX_PCT) {
-            ESP_LOGW(TAG, "pig batt: the low-battery alarm in %%, 0 (off) to %d, e.g. pig batt 10",
-                     PIGALARM_BATT_LOW_MAX_PCT);
-            return;
-        }
-        esp_err_t err = app_config_set_batt_low_pct((uint8_t)pct);
-        ESP_LOGI(TAG, "pig batt %ld%%: %s", pct, esp_err_to_name(err));
         show();
     } else if (ln[0]) {
         ESP_LOGW(TAG, "unknown: %s", ln);
@@ -127,7 +107,7 @@ void bench_console_start(void)
         return;
     }
     xTaskCreate(console_task, "bench_con", 3072, NULL, 2, NULL);
-    ESP_LOGI(TAG, "bench console on UART%d: pig show, pig thresh C, pig batt PCT, pig state", CON_UART);
+    ESP_LOGI(TAG, "bench console on UART%d: pig show, pig thresh C, pig state", CON_UART);
 }
 #else
 void bench_console_start(void)
