@@ -108,3 +108,15 @@ bool bms_jbd_parse_basic(const uint8_t *frame, size_t len, bms_jbd_basic_t *out)
     }
     return true;
 }
+
+size_t bms_jbd_parse_cells(const uint8_t *frame, size_t len, uint16_t *mv, size_t max)
+{
+    if (len < 7 || frame[0] != 0xDD || frame[1] != BMS_JBD_CMD_CELLS || frame[2] != 0 || len != 7u + frame[3]) {
+        return 0;
+    }
+    size_t n = 0;
+    for (size_t i = 0; i + 1 < frame[3] && n < max; i += 2) {
+        mv[n++] = be16(frame + 4 + i);
+    }
+    return n;
+}

@@ -159,3 +159,18 @@ bool bms_eco_parse_status(const uint8_t *frame, size_t len, bms_jbd_basic_t *out
     out->fets = (uint8_t)((st >> 7 & 1u) | (st >> 23 & 1u) << 1);
     return true;
 }
+
+size_t bms_eco_parse_cells(const uint8_t *frame, size_t len, uint16_t *mv, size_t max)
+{
+    if (len < 5 || frame[0] != 0xAA || frame[1] != BMS_ECO_CMD_CELLS || len != 5u + frame[2]) {
+        return 0;
+    }
+    size_t n = 0;
+    for (size_t i = 0; i + 1 < frame[2] && n < max; i += 2) {
+        uint16_t v = (uint16_t)le(frame + 3 + i, 2);
+        if (v != 0) {
+            mv[n++] = v;
+        }
+    }
+    return n;
+}

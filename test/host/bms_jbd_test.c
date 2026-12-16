@@ -76,6 +76,13 @@ int main(void)
               "95 %, 11.60 V, 0 A, 142.87 of 150.00 Ah, 4 cells, 12.0 C, FETs on");
     }
 
+    {
+        uint16_t mv[8];
+        check(bms_jbd_parse_cells(cells, nc, mv, 8) == 2 && mv[0] == 3333 && mv[1] == 3335,
+              "cells answer: 3.333 and 3.335 V");
+        check(bms_jbd_parse_cells(raw, n, mv, 8) == 0, "a basic answer is not a cells one");
+    }
+
     raw[10] ^= 1;
     bms_jbd_framer_reset(&f);
     check(bms_jbd_framer_feed(&f, raw, n, frame) == 0, "a bad checksum is dropped");

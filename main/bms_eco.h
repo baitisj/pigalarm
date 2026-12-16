@@ -25,8 +25,9 @@ extern "C" {
 #define BMS_ECO_CMD_HELLO 0x00     /* handshake (answers AA 00 00 00 00), sent first on a link */
 #define BMS_ECO_CMD_STATUS 0x20    /* MOSFETs, alarms, balancing */
 #define BMS_ECO_CMD_BATTERY 0x21   /* voltage, current, charge, health, Ah, cycles, temperatures */
+#define BMS_ECO_CMD_CELLS 0x22     /* cell voltages (up to 24, unused ones 0) */
 #define BMS_ECO_REQ_LEN 5
-#define BMS_ECO_FRAME_MAX 64       /* the cells answer (0x22, not asked for here) is 53 bytes */
+#define BMS_ECO_FRAME_MAX 64       /* the cells answer (0x22) is 53 bytes */
 
 /* Build a read request for cmd (one of the BMS_ECO_CMD_ above) into out[5]. */
 void bms_eco_request(uint8_t cmd, uint8_t out[BMS_ECO_REQ_LEN]);
@@ -56,6 +57,10 @@ bool bms_eco_parse_battery(const uint8_t *frame, size_t len, bms_jbd_basic_t *ou
 /* Decode a status answer (0x20) into out->fets (bit 0 charge, bit 1 discharge MOSFET on) and
  * out->protection (BMS_ECO_PROT_ bits, JBD's meaning where the two agree). False when not one. */
 bool bms_eco_parse_status(const uint8_t *frame, size_t len, bms_jbd_basic_t *out);
+
+/* Decode a cells answer (0x22) into mv[] (millivolts, cell 1 first; the board's unused slots,
+ * which read 0, are left out). Returns how many cells (at most max), 0 when it is not one. */
+size_t bms_eco_parse_cells(const uint8_t *frame, size_t len, uint16_t *mv, size_t max);
 
 /* the protection bits bms_eco_parse_status sets, numbered as JBD's (bms_jbd.h) */
 #define BMS_ECO_PROT_CELL_OV (1u << 0)

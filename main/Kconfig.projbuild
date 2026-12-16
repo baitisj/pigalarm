@@ -177,6 +177,13 @@ menu "PigAlarm Configuration"
                 service FF00, or Eco-Worthy's BMC board, service 0001), reads its state of charge
                 and disconnects, beside its link to the Mini. The charge rides the heartbeat (B=) and a low charge sends BATT LOW.
 
+        config PIGALARM_BMS_LABEL
+            string "Battery's name on the screen"
+            depends on PIGALARM_BMS_ENABLE
+            default "BATT_46B0"
+            help
+                The name the battery page shows (the Eco-Worthy app's name for it).
+
         config PIGALARM_BMS_NAME
             string "Battery's advertised name (optional)"
             depends on PIGALARM_BMS_ENABLE
