@@ -20,6 +20,7 @@ typedef struct {
     pigalarm_unit_mode_t unit_mode;
     uint16_t screensaver_s;     /* Seconds idle before the screen turns off; 0 = never */
     uint8_t brightness_pct;     /* Backlight brightness, 10..100 % */
+    uint8_t batt_low_pct;       /* Repeater battery alarm at or below this charge, 0..90 % (0: off) */
     uint32_t boot_count;        /* Boots since NVS was last erased (shows settings persist) */
 } pigalarm_settings_t;
 
@@ -60,6 +61,13 @@ esp_err_t app_config_set_brightness_pct(uint8_t percent);
  * Update the alarm repeat interval (clamped to 30..1200 seconds) and persist to NVS.
  */
 esp_err_t app_config_set_realert_s(uint32_t seconds);
+
+/**
+ * Update the low-battery alarm threshold (clamped to 0..90 %, 0 = no alarm) and persist to NVS.
+ */
+esp_err_t app_config_set_batt_low_pct(uint8_t percent);
+
+#define PIGALARM_BATT_LOW_MAX_PCT 90
 
 #define PIGALARM_REALERT_MIN_S 30
 #define PIGALARM_REALERT_MAX_S 1200

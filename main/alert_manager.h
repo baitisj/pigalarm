@@ -3,6 +3,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "ble_bms.h"
 #include "bme280_sensor.h"
 
 #ifdef __cplusplus
@@ -24,6 +25,8 @@ typedef struct {
     int64_t last_alert_us;
     uint32_t alert_count;
     char last_event_msg[96];
+    bool batt_low;              /* the repeater battery's alarm is on (BATT LOW sent) */
+    int16_t batt_soc;           /* its last fresh state of charge, %, or -1 */
 } alert_snapshot_t;
 
 /**
@@ -42,6 +45,13 @@ void alert_manager_process_reading(const bme280_reading_t *reading);
  * Safe to call from the NimBLE host task (it only queues).
  */
 void alert_manager_on_link_ready(void);
+
+/**
+ * A repeater battery poll's result (ble_bms.c, from the NimBLE host task; it only queues): BATT LOW
+ * when the charge is at or under the Settings threshold, BATT OK once it is back over threshold +
+ * CONFIG_PIGALARM_BATT_HYST_PCT, BATT LOW again every alarm repeat interval unless silenced.
+ */
+void alert_manager_process_battery(const ble_bms_status_t *status);
 
 /**
  * Trigger a manual end-to-end test alert (ntfy + BLE NUS to Blowfang).

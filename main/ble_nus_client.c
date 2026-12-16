@@ -1,6 +1,7 @@
 #include "ble_nus_client.h"
 
 #include <string.h>
+#include "ble_bms.h"
 #include "esp_log.h"
 #include "sdkconfig.h"
 
@@ -31,6 +32,8 @@ static volatile uint16_t s_nus_rx_val_handle = 0;
 static volatile uint8_t s_nus_rx_props = 0;
 
 static ble_nus_ready_cb_t s_ready_cb = NULL;
+static volatile bool s_nus_connecting = false;  /* our connect procedure to the Mini is pending */
+static bool s_synced = false;
 
 static void ble_nus_start_scan(void);
 
@@ -118,20 +121,26 @@ static int ble_gap_event_cb(struct ble_gap_event *event, void *arg)
         if (ble_hs_adv_parse_fields(&fields, event->disc.data, event->disc.length_data) != 0) {
             return 0;
         }
-        if (adv_matches_target(&fields)) {
+        ble_bms_on_adv(&event->disc, &fields);
+        if (s_conn_handle == BLE_HS_CONN_HANDLE_NONE && !s_nus_connecting && adv_matches_target(&fields)) {
             ESP_LOGI(TAG, "Matched Blowfang peer, stopping scan and connecting...");
             ble_gap_disc_cancel();
+            s_nus_connecting = true;
             int rc = ble_gap_connect(s_own_addr_type, &event->disc.addr, 30000,
                                      NULL, ble_gap_event_cb, NULL);
             if (rc != 0) {
                 ESP_LOGW(TAG, "ble_gap_connect failed (%d), restarting scan", rc);
-                ble_nus_start_scan();
+                s_nus_connecting = false;
+                ble_central_resume();
             }
+        } else if (ble_bms_wants_connect() && !s_nus_connecting) {
+            ble_central_resume();           /* the battery just showed up: go get its reading */
         }
         break;
     }
 
     case BLE_GAP_EVENT_CONNECT:
+        s_nus_connecting = false;
         if (event->connect.status == 0) {
             s_conn_handle = event->connect.conn_handle;
             s_nus_rx_val_handle = 0;
@@ -141,8 +150,8 @@ static int ble_gap_event_cb(struct ble_gap_event *event, void *arg)
             ESP_LOGW(TAG, "Connection failed (status=%d), resuming scan", event->connect.status);
             s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
             s_nus_rx_val_handle = 0;
-            ble_nus_start_scan();
         }
+        ble_central_resume();
         break;
 
     case BLE_GAP_EVENT_DISCONNECT:
@@ -150,13 +159,11 @@ static int ble_gap_event_cb(struct ble_gap_event *event, void *arg)
                  event->disconnect.reason);
         s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
         s_nus_rx_val_handle = 0;
-        ble_nus_start_scan();
+        ble_central_resume();
         break;
 
     case BLE_GAP_EVENT_DISC_COMPLETE:
-        if (s_conn_handle == BLE_HS_CONN_HANDLE_NONE) {
-            ble_nus_start_scan();
-        }
+        ble_central_resume();
         break;
 
     default:
@@ -179,6 +186,32 @@ static void ble_nus_start_scan(void)
     }
 }
 
+/*
+ * One scan and one connect procedure at a time serve two links: the Mini (kept up) and the
+ * repeater battery's BMS (ble_bms.c: connect, read, hang up every few minutes). Called from the
+ * host task after anything that changes what is wanted.
+ */
+void ble_central_resume(void)
+{
+    if (!s_synced || s_nus_connecting) {
+        return;
+    }
+    if (ble_bms_wants_connect()) {
+        if (ble_gap_disc_active()) {
+            ble_gap_disc_cancel();
+        }
+        if (ble_bms_connect(s_own_addr_type) == 0) {
+            return;
+        }
+    }
+    bool want_scan = s_conn_handle == BLE_HS_CONN_HANDLE_NONE || ble_bms_wants_scan();
+    if (want_scan) {
+        ble_nus_start_scan();
+    } else if (ble_gap_disc_active()) {
+        ble_gap_disc_cancel();
+    }
+}
+
 static void ble_on_sync(void)
 {
     int rc = ble_hs_id_infer_auto(0, &s_own_addr_type);
@@ -188,12 +221,16 @@ static void ble_on_sync(void)
     }
     ESP_LOGI(TAG, "NimBLE synced; scanning for Blowfang ('%s' / NUS UUID)",
              CONFIG_PIGALARM_BLE_TARGET_NAME);
-    ble_nus_start_scan();
+    s_synced = true;
+    ble_bms_start();
+    ble_central_resume();
 }
 
 static void ble_on_reset(int reason)
 {
     ESP_LOGW(TAG, "NimBLE host reset: reason=%d", reason);
+    s_synced = false;
+    s_nus_connecting = false;
     s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
     s_nus_rx_val_handle = 0;
 }
@@ -271,6 +308,10 @@ esp_err_t ble_nus_client_send(const char *text)
 }
 
 #else
+
+void ble_central_resume(void)
+{
+}
 
 esp_err_t ble_nus_client_init(void)
 {

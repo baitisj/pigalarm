@@ -43,6 +43,25 @@ static void test_pigmsg(void) {
     check(n == PIG_DATA_MAX && pig_parse(d, n) == PIG_ALERT, "cut at the link's 40 bytes, still an ALERT");
   }
   check(from_line_is("HB TEMP=21.50 U=F", 0), "the heartbeat stays off the air");
+  check(from_line_is("HB TEMP=-12.50 U=F R=1200 B=100", 0), "a heartbeat with the battery stays off the air");
+  check(from_line_is("BATT LOW SOC=9 MIN=10 V=12.85", "PIG BATT LOW SOC=9 MIN=10 V=12.85") &&
+            from_line_is("BATT OK SOC=16 MIN=10 V=13.20", "PIG BATT OK SOC=16 MIN=10 V=13.20"),
+        "BATT LOW and BATT OK relayed");
+  {
+    /* the longest BATT the P4 writes (main/alert_manager.c): 35 characters at most, the K6 sees all */
+    uint8_t d[PIG_DATA_MAX];
+    const char *l = "BATT LOW SOC=100 MIN=90 V=-99.99";
+    int n = pig_from_line(l, d);
+    char w[8];
+    check((int)strlen(l) <= 35 && n == PIG_TAG_LEN + (int)strlen(l) && pig_parse(d, n) == PIG_BATT &&
+              pig_field(d + PIG_TAG_LEN, n - PIG_TAG_LEN, "V=", w, 8) == 6 && !strcmp(w, "-99.99"),
+          "the longest BATT fits the packet whole");
+    n = pig_pack("BEAT TEMP=-12.50 U=F B=100", d);
+    check(n == 30 && pig_parse(d, n) == PIG_BEAT && pig_field(d + PIG_TAG_LEN, n - PIG_TAG_LEN, "B=", w, 8) == 3 &&
+              !strcmp(w, "100"),
+          "the longest BEAT (30 bytes) carries B=100");
+  }
+  check(from_line_is("BATTERY LOW", 0), "a longer word is not BATT");
   check(from_line_is("LOST BT", 0) && from_line_is("LINK OK", 0), "the P4 can't send the Mini's own words");
   {
     uint8_t d[PIG_DATA_MAX];

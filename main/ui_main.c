@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include "alert_manager.h"
 #include "app_config.h"
+#include "ble_bms.h"
 #include "ble_nus_client.h"
 #include "bsp/display.h"
 #include "esp_log.h"
@@ -27,6 +28,7 @@
 static lv_obj_t *s_badge_wifi = NULL;
 static lv_obj_t *s_badge_ble = NULL;
 static lv_obj_t *s_badge_bme = NULL;
+static lv_obj_t *s_badge_batt = NULL;      /* the repeater battery's charge, from its BMS */
 
 static lv_obj_t *s_card_temp = NULL;
 static lv_obj_t *s_lbl_state = NULL;
@@ -97,6 +99,28 @@ static const char *REALERT_MAP[] = {
     "20 min",
     "",
 };
+static const uint8_t BATT_CHOICES_PCT[] = {
+    0,
+    5,
+    10,
+    15,
+    20,
+    25,
+    30,
+    40,
+};
+static const char *BATT_MAP[] = {
+    "Off",
+    "5 %",
+    "10 %",
+    "15 %",
+    "\n",
+    "20 %",
+    "25 %",
+    "30 %",
+    "40 %",
+    "",
+};
 static const char *UNIT_MAP[] = {
     "°C",
     "°F",
@@ -108,6 +132,8 @@ static lv_obj_t *s_lbl_bright = NULL;
 static lv_obj_t *s_btnm_saver = NULL;
 static lv_obj_t *s_btnm_unit = NULL;
 static lv_obj_t *s_btnm_realert = NULL;
+static lv_obj_t *s_btnm_batt = NULL;
+static lv_obj_t *s_lbl_batt_now = NULL;
 static lv_obj_t *s_lbl_settings_note = NULL;
 
 static void ui_refresh(lv_timer_t *timer);
@@ -156,7 +182,7 @@ static void saver_tick(const pigalarm_settings_t *cfg, const alert_snapshot_t *s
         settings_close();
         saver_wake("new alert");
     }
-    if (snap->state != ALERT_STATE_NORMAL && !snap->silenced) {
+    if ((snap->state != ALERT_STATE_NORMAL || snap->batt_low) && !snap->silenced) {
         saver_wake("alarm active");
         return;
     }
@@ -212,6 +238,35 @@ static void on_realert_choice(lv_event_t *e)
     }
 }
 
+static void on_batt_choice(lv_event_t *e)
+{
+    (void)e;
+    uint32_t i = lv_buttonmatrix_get_selected_button(s_btnm_batt);
+    if (i < sizeof(BATT_CHOICES_PCT) / sizeof(BATT_CHOICES_PCT[0])) {
+        app_config_set_batt_low_pct(BATT_CHOICES_PCT[i]);
+        ui_refresh(NULL);
+    }
+}
+
+/* the Settings screen's line under the battery alarm: what the battery said last */
+static void batt_now_label(void)
+{
+    ble_bms_status_t b;
+    ble_bms_get_status(&b);
+    char buf[96];
+    if (!b.enabled) {
+        snprintf(buf, sizeof(buf), "No battery configured.");
+    } else if (b.reads == 0) {
+        snprintf(buf, sizeof(buf), "Repeater battery: no reading yet%s%s.", b.last_error[0] ? " - " : "",
+                 b.last_error);
+    } else {
+        snprintf(buf, sizeof(buf), "Repeater battery: %u%%  %u.%02u V  %+.1f A  (%lu min ago)",
+                 b.basic.soc_pct, b.basic.voltage_cv / 100u, b.basic.voltage_cv % 100u,
+                 b.basic.current_ca / 100.0, (unsigned long)(b.age_s / 60u));
+    }
+    lv_label_set_text(s_lbl_batt_now, buf);
+}
+
 static void on_unit_choice(lv_event_t *e)
 {
     (void)e;
@@ -248,6 +303,15 @@ static void on_open_settings(lv_event_t *e)
             lv_buttonmatrix_clear_button_ctrl(s_btnm_realert, i, LV_BUTTONMATRIX_CTRL_CHECKED);
         }
     }
+    size_t nb = sizeof(BATT_CHOICES_PCT) / sizeof(BATT_CHOICES_PCT[0]);
+    for (size_t i = 0; i < nb; i++) {
+        if (BATT_CHOICES_PCT[i] == cfg.batt_low_pct) {
+            lv_buttonmatrix_set_button_ctrl(s_btnm_batt, i, LV_BUTTONMATRIX_CTRL_CHECKED);
+        } else {
+            lv_buttonmatrix_clear_button_ctrl(s_btnm_batt, i, LV_BUTTONMATRIX_CTRL_CHECKED);
+        }
+    }
+    batt_now_label();
     if (cfg.unit_mode == UNIT_MODE_FREEDOM) {
         lv_buttonmatrix_set_button_ctrl(s_btnm_unit, 1, LV_BUTTONMATRIX_CTRL_CHECKED);
         lv_buttonmatrix_clear_button_ctrl(s_btnm_unit, 0, LV_BUTTONMATRIX_CTRL_CHECKED);
@@ -263,6 +327,7 @@ static void on_open_settings(lv_event_t *e)
              (unsigned long)cfg.boot_count);
     lv_label_set_text(s_lbl_settings_note, buf);
 
+    lv_obj_scroll_to_y(s_settings, 0, LV_ANIM_OFF);
     lv_obj_remove_flag(s_settings, LV_OBJ_FLAG_HIDDEN);
     lv_obj_move_foreground(s_settings);
 }
@@ -407,6 +472,21 @@ static void ui_refresh(lv_timer_t *timer)
     set_badge_status(s_badge_wifi, wifi_manager_is_connected(), COL_ALARM);
     set_badge_status(s_badge_ble, ble_nus_client_is_ready(), COL_BTN_DARK);
     set_badge_status(s_badge_bme, snap.last_reading.valid, COL_ALARM);
+    {
+        char bb[16];
+        lv_obj_t *bl = lv_obj_get_child(s_badge_batt, 0);
+        if (snap.batt_soc >= 0) {
+            snprintf(bb, sizeof(bb), "BATT %d%%", (int)snap.batt_soc);
+            lv_obj_set_style_bg_color(s_badge_batt, snap.batt_low ? COL_ALARM : COL_OK, 0);
+        } else {
+            snprintf(bb, sizeof(bb), "BATT --");
+            lv_obj_set_style_bg_color(s_badge_batt, snap.batt_low ? COL_ALARM : COL_BTN_DARK, 0);
+        }
+        lv_label_set_text(bl, bb);
+    }
+    if (s_settings && !lv_obj_has_flag(s_settings, LV_OBJ_FLAG_HIDDEN)) {
+        batt_now_label();
+    }
 
     /* Temperature hero card state styling */
     if (snap.state == ALERT_STATE_LOW_TEMP) {
@@ -477,7 +557,7 @@ static void ui_refresh(lv_timer_t *timer)
     lv_label_set_text(s_lbl_thresh_sub, buf);
 
     /* Silence button state */
-    if (snap.state != ALERT_STATE_NORMAL) {
+    if (snap.state != ALERT_STATE_NORMAL || snap.batt_low) {
         lv_obj_set_style_bg_color(s_btn_silence, snap.silenced ? COL_WARN : COL_ALARM, 0);
         lv_label_set_text(s_lbl_silence, snap.silenced ? "UNSILENCE" : "SILENCE ALARM");
     } else {
@@ -583,7 +663,7 @@ static void settings_create(lv_obj_t *scr)
     lv_obj_set_style_bg_color(s_settings, COL_BG, 0);
     lv_obj_set_style_bg_opa(s_settings, LV_OPA_COVER, 0);
     lv_obj_add_flag(s_settings, LV_OBJ_FLAG_CLICKABLE);    /* taps don't fall through */
-    lv_obj_remove_flag(s_settings, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scroll_dir(s_settings, LV_DIR_VER);          /* (taller than the screen: swipe up) */
     lv_obj_add_flag(s_settings, LV_OBJ_FLAG_HIDDEN);
 
     lv_obj_t *title = lv_label_create(s_settings);
@@ -647,12 +727,27 @@ static void settings_create(lv_obj_t *scr)
     lv_obj_align(sub_r, LV_ALIGN_TOP_LEFT, 0, 36);
     s_btnm_realert = create_choice(card_r, REALERT_MAP, 170, on_realert_choice);
 
+    /* Repeater battery alarm */
+    lv_obj_t *card_bt = create_card(s_settings, 24, 1150, 672, 340);
+    create_card_title(card_bt, "REPEATER BATTERY ALARM");
+    s_lbl_batt_now = lv_label_create(card_bt);
+    lv_label_set_text(s_lbl_batt_now, "");
+    lv_obj_set_style_text_font(s_lbl_batt_now, &lv_font_montserrat_18, 0);
+    lv_obj_set_style_text_color(s_lbl_batt_now, COL_ACCENT, 0);
+    lv_obj_align(s_lbl_batt_now, LV_ALIGN_TOP_LEFT, 0, 36);
+    lv_obj_t *sub_bt = lv_label_create(card_bt);
+    lv_label_set_text(sub_bt, "BATT LOW to the K6 and ntfy at or below this charge.");
+    lv_obj_set_style_text_font(sub_bt, &lv_font_montserrat_18, 0);
+    lv_obj_set_style_text_color(sub_bt, COL_MUTED, 0);
+    lv_obj_align(sub_bt, LV_ALIGN_TOP_LEFT, 0, 66);
+    s_btnm_batt = create_choice(card_bt, BATT_MAP, 170, on_batt_choice);
+
     s_lbl_settings_note = lv_label_create(s_settings);
     lv_label_set_text(s_lbl_settings_note, "");
     lv_obj_set_style_text_font(s_lbl_settings_note, &lv_font_montserrat_18, 0);
     lv_obj_set_style_text_color(s_lbl_settings_note, COL_MUTED, 0);
     lv_obj_set_style_text_align(s_lbl_settings_note, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_align(s_lbl_settings_note, LV_ALIGN_TOP_MID, 0, 1150);
+    lv_obj_align(s_lbl_settings_note, LV_ALIGN_TOP_MID, 0, 1510);
 }
 
 void ui_main_init(void)
@@ -670,8 +765,8 @@ void ui_main_init(void)
     lv_obj_set_pos(lbl_title, 24, 24);
 
     lv_obj_t *badge_row = lv_obj_create(scr);
-    lv_obj_set_pos(badge_row, 260, 18);
-    lv_obj_set_size(badge_row, 436, 48);
+    lv_obj_set_pos(badge_row, 220, 18);
+    lv_obj_set_size(badge_row, 476, 48);
     lv_obj_set_style_bg_opa(badge_row, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(badge_row, 0, 0);
     lv_obj_set_style_pad_all(badge_row, 0, 0);
@@ -683,6 +778,7 @@ void ui_main_init(void)
     s_badge_wifi = create_badge(badge_row, "Wi-Fi");
     s_badge_ble = create_badge(badge_row, "BLE HT");
     s_badge_bme = create_badge(badge_row, "BME280");
+    s_badge_batt = create_badge(badge_row, "BATT --");
 
     /* ---- Temperature Hero Card ---- */
     s_card_temp = create_card(scr, 24, 88, 672, 290);

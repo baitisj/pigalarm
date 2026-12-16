@@ -1,7 +1,8 @@
 # PigAlarm's own firmware (main/) for the Waveshare ESP32-P4-WIFI6-Touch-LCD-5, built with ESP-IDF
 # in Espressif's container for both silicon profiles. Each build uploads a merged image (bootloader,
 # partition table and app in one file, written at 0x0) for the bench runner's esp32.flash step.
-# Only the firmware's own files start it: the radio relay (blowfang/) has its own workflow.
+# Only the firmware's own files (and their host tests, test/host/) start it: the radio relay
+# (blowfang/) has its own workflow.
 name: firmware
 
 on:
@@ -10,6 +11,7 @@ on:
       - main
     paths:
       - "main/**"
+      - "test/host/**"
       - "CMakeLists.txt"
       - "partitions.csv"
       - "sdkconfig.defaults"
@@ -19,6 +21,7 @@ on:
   pull_request:
     paths:
       - "main/**"
+      - "test/host/**"
       - "CMakeLists.txt"
       - "partitions.csv"
       - "sdkconfig.defaults"
@@ -34,6 +37,19 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # main/'s parts that need no ESP-IDF, on the PC (seconds): the repeater battery's JBD protocol.
+  # Add a test as one line.
+  host-tests:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: bms_jbd
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror -I main -o bms_jbd_test \
+            test/host/bms_jbd_test.c \
+            main/bms_jbd.c
+          ./bms_jbd_test
+
   build:
     runs-on: ubuntu-24.04
     container: espressif/idf:v5.5.6

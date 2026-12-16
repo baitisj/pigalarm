@@ -15,6 +15,7 @@ static const char *KEY_SAVER_S = "saver_s";
 static const char *KEY_BRIGHT = "bright";
 static const char *KEY_BOOTS = "boots";
 static const char *KEY_REALERT = "realert_s";
+static const char *KEY_BATT_LOW = "batt_low";
 
 static SemaphoreHandle_t s_lock = NULL;
 static pigalarm_settings_t s_settings = {
@@ -28,6 +29,7 @@ static pigalarm_settings_t s_settings = {
 #endif
     .screensaver_s = CONFIG_PIGALARM_SCREENSAVER_SEC,
     .brightness_pct = CONFIG_PIGALARM_BRIGHTNESS_PCT,
+    .batt_low_pct = CONFIG_PIGALARM_BATT_LOW_PCT,
     .boot_count = 0,
 };
 
@@ -87,6 +89,9 @@ esp_err_t app_config_init(void)
             val_u16 >= PIGALARM_REALERT_MIN_S && val_u16 <= PIGALARM_REALERT_MAX_S) {
             s_settings.realert_s = val_u16;
         }
+        if (nvs_get_u8(nvs, KEY_BATT_LOW, &val_u8) == ESP_OK && val_u8 <= PIGALARM_BATT_LOW_MAX_PCT) {
+            s_settings.batt_low_pct = val_u8;
+        }
         uint32_t val_u32 = 0;
         if (nvs_get_u32(nvs, KEY_BOOTS, &val_u32) == ESP_OK) {
             s_settings.boot_count = val_u32;
@@ -106,7 +111,7 @@ esp_err_t app_config_init(void)
     }
 
     ESP_LOGI(TAG, "Loaded settings: boot=%lu (%s), threshold=%.1f C, hysteresis=%.1f C, realert=%lu s, "
-             "unit=%s, screen saver=%u s, brightness=%u%%",
+             "unit=%s, screen saver=%u s, brightness=%u%%, battery alarm=%u%%",
              (unsigned long)s_settings.boot_count,
              esp_err_to_name(boot_err),
              decic_to_c(s_settings.threshold_decic),
@@ -114,7 +119,8 @@ esp_err_t app_config_init(void)
              (unsigned long)s_settings.realert_s,
              s_settings.unit_mode == UNIT_MODE_FREEDOM ? "F" : "C",
              (unsigned)s_settings.screensaver_s,
-             (unsigned)s_settings.brightness_pct);
+             (unsigned)s_settings.brightness_pct,
+             (unsigned)s_settings.batt_low_pct);
     return ESP_OK;
 }
 
@@ -249,5 +255,23 @@ esp_err_t app_config_set_realert_s(uint32_t seconds)
         nvs_close(nvs);
     }
     ESP_LOGI(TAG, "Saved repeat interval: %lu s (err=%s)", (unsigned long)seconds, esp_err_to_name(err));
+    return err;
+}
+
+esp_err_t app_config_set_batt_low_pct(uint8_t percent)
+{
+    if (percent > PIGALARM_BATT_LOW_MAX_PCT) {
+        percent = PIGALARM_BATT_LOW_MAX_PCT;
+    }
+    if (s_lock) {
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+    }
+    s_settings.batt_low_pct = percent;
+    if (s_lock) {
+        xSemaphoreGive(s_lock);
+    }
+
+    esp_err_t err = save_u8(KEY_BATT_LOW, percent);
+    ESP_LOGI(TAG, "Saved battery alarm: %u%% (err=%s)", (unsigned)percent, esp_err_to_name(err));
     return err;
 }

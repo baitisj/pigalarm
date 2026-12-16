@@ -31,6 +31,13 @@ void ble_nus_client_set_ready_cb(ble_nus_ready_cb_t cb);
  */
 esp_err_t ble_nus_client_send(const char *text);
 
+/**
+ * Start whatever the central should be doing now: connect to the battery's BMS when its poll is
+ * due (ble_bms.c), else scan while the Mini is not linked or the battery is being looked for.
+ * NimBLE host task only.
+ */
+void ble_central_resume(void);
+
 #ifdef __cplusplus
 }
 #endif
