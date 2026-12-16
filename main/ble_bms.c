@@ -17,6 +17,23 @@ static ble_bms_status_t s_status = {
 };
 static int64_t s_last_ok_us = 0;
 static ble_bms_cb_t s_cb = NULL;
+static uint16_t s_trend[BLE_BMS_TREND_MAX];
+static size_t s_trend_head, s_trend_n;     /* (the next slot to write; how many are kept) */
+
+size_t ble_bms_get_trend(uint16_t *cv, size_t max)
+{
+    if (!cv || !s_lock) {
+        return 0;
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    size_t n = s_trend_n < max ? s_trend_n : max;
+    size_t first = (s_trend_head + BLE_BMS_TREND_MAX - n) % BLE_BMS_TREND_MAX;
+    for (size_t i = 0; i < n; i++) {
+        cv[i] = s_trend[(first + i) % BLE_BMS_TREND_MAX];
+    }
+    xSemaphoreGive(s_lock);
+    return n;
+}
 
 void ble_bms_set_cb(ble_bms_cb_t cb)
 {
@@ -131,7 +148,7 @@ static void guard_cb(struct ble_npl_event *ev)
         s_connecting = false;
     }
     if (s_got) {
-        finish(true, "");                   /* (the charge came; only the MOSFET status did not) */
+        finish(true, "");                   /* (the charge came; only the status or cells did not) */
         return;
     }
     finish(false, s_have_addr ? "no answer in 45 s" : "not found in 45 s");
@@ -160,6 +177,7 @@ void ble_bms_start(void)
                 strlen(CONFIG_PIGALARM_BMS_ADDR_SHA256) == 64;
     xSemaphoreTake(s_lock, portMAX_DELAY);
     s_status.enabled = s_enabled;
+    snprintf(s_status.label, sizeof s_status.label, "%s", CONFIG_PIGALARM_BMS_LABEL);
     xSemaphoreGive(s_lock);
     if (!s_enabled) {
         ESP_LOGI(TAG, "No battery configured (CONFIG_PIGALARM_BMS_NAME / _ADDR)");
@@ -283,7 +301,12 @@ static void commit(const bms_jbd_basic_t *b, bool count)
 {
     xSemaphoreTake(s_lock, portMAX_DELAY);
     s_status.basic = *b;
-    s_status.reads += count ? 1u : 0u;
+    if (count) {
+        s_status.reads++;
+        s_trend[s_trend_head] = b->voltage_cv;
+        s_trend_head = (s_trend_head + 1) % BLE_BMS_TREND_MAX;
+        s_trend_n += s_trend_n < BLE_BMS_TREND_MAX ? 1u : 0u;
+    }
     s_status.fails = 0;
     s_status.last_error[0] = '\0';
     xSemaphoreGive(s_lock);
@@ -292,6 +315,14 @@ static void commit(const bms_jbd_basic_t *b, bool count)
     ESP_LOGI(TAG, "Battery: %u%% %u.%02u V %ld mA, %lu/%lu cAh, prot 0x%04x, fets %u",
              b->soc_pct, b->voltage_cv / 100, b->voltage_cv % 100, (long)b->current_ca * 10,
              (unsigned long)b->remaining_cah, (unsigned long)b->full_cah, b->protection, b->fets);
+}
+
+static void keep_cells(const uint16_t *mv, size_t n)
+{
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    memcpy(s_status.cell_mv, mv, n * sizeof mv[0]);
+    s_status.n_cell_mv = (uint8_t)n;
+    xSemaphoreGive(s_lock);
 }
 
 static int on_cccd_written(uint16_t conn, const struct ble_gatt_error *error, struct ble_gatt_attr *attr, void *arg)
@@ -401,6 +432,10 @@ static int on_svc(uint16_t conn, const struct ble_gatt_error *error, const struc
     }
     s_svc_end = s_svc_ends[s_variant];
     s_rx_val = s_tx_val = 0;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    snprintf(s_status.kind, sizeof s_status.kind, "%s",
+             BMS_UUIDS[s_variant].proto == PROTO_ECO ? "Eco-Worthy BMC" : "JBD");
+    xSemaphoreGive(s_lock);
     if (ble_gattc_disc_all_chrs(conn, s_svc_start[s_variant], s_svc_end, on_chr, NULL) != 0) {
         finish(false, "characteristic discovery failed");
     }
@@ -448,10 +483,19 @@ static void on_notify_eco(const uint8_t *data, size_t len)
         case BMS_ECO_CMD_STATUS:
             if (s_got && bms_eco_parse_status(frame, n, &s_reading)) {
                 commit(&s_reading, false);
+                send_eco(BMS_ECO_CMD_CELLS);
+            }
+            break;
+        case BMS_ECO_CMD_CELLS: {
+            uint16_t mv[BLE_BMS_CELLS_MAX];
+            size_t nc = bms_eco_parse_cells(frame, n, mv, BLE_BMS_CELLS_MAX);
+            if (s_got && nc > 0) {
+                keep_cells(mv, nc);
                 finish(true, "");
                 return;
             }
             break;
+        }
         default:
             break;
         }
@@ -471,10 +515,17 @@ static void on_notify(struct os_mbuf *om)
         return;
     }
     size_t n = bms_jbd_framer_feed(&s_framer, data, len, frame);
-    while (n > 0) {
+    while (n > 0 && s_due) {
         bms_jbd_basic_t b;
-        if (bms_jbd_parse_basic(frame, n, &b)) {
+        uint16_t mv[BLE_BMS_CELLS_MAX];
+        size_t nc;
+        if (!s_got && bms_jbd_parse_basic(frame, n, &b)) {
             commit(&b, true);
+            uint8_t req[BMS_JBD_REQ_LEN];
+            bms_jbd_request(BMS_JBD_CMD_CELLS, req);
+            write_req(req, sizeof req);     /* then the cell voltages */
+        } else if (s_got && (nc = bms_jbd_parse_cells(frame, n, mv, BLE_BMS_CELLS_MAX)) > 0) {
+            keep_cells(mv, nc);
             finish(true, "");
             return;
         }

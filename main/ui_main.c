@@ -9,6 +9,7 @@
 #include "bsp/display.h"
 #include "esp_log.h"
 #include "lvgl.h"
+#include "ui_battery.h"
 #include "ui_icons.h"
 #include "wifi_manager.h"
 
@@ -46,6 +47,10 @@ static lv_obj_t *s_lbl_thresh_sub = NULL;
 
 static lv_obj_t *s_btn_silence = NULL;
 static lv_obj_t *s_lbl_silence = NULL;
+
+static lv_obj_t *s_btn_page = NULL;        /* bottom middle: the battery page and back */
+static lv_obj_t *s_icon_batt = NULL;
+static lv_obj_t *s_icon_thermo = NULL;
 
 static lv_obj_t *s_btn_unit = NULL;
 static lv_obj_t *s_img_unit = NULL;
@@ -369,6 +374,32 @@ static void on_open_settings(lv_event_t *e)
     lv_obj_move_foreground(s_settings);
 }
 
+/* the bottom middle button (or the battery badge): the battery page, and back to temperature */
+static void show_battery_page(bool show)
+{
+    ui_battery_show(show);
+    if (show) {
+        lv_obj_add_flag(s_icon_batt, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_remove_flag(s_icon_thermo, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_remove_flag(s_icon_batt, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(s_icon_thermo, LV_OBJ_FLAG_HIDDEN);
+    }
+    ui_refresh(NULL);
+}
+
+static void on_toggle_page(lv_event_t *e)
+{
+    (void)e;
+    show_battery_page(!ui_battery_shown());
+}
+
+static void on_badge_batt(lv_event_t *e)
+{
+    (void)e;
+    show_battery_page(true);
+}
+
 static void on_close_settings(lv_event_t *e)
 {
     (void)e;
@@ -525,6 +556,10 @@ static void ui_refresh(lv_timer_t *timer)
     if (s_settings && !lv_obj_has_flag(s_settings, LV_OBJ_FLAG_HIDDEN)) {
         batt_now_label();
     }
+    if (s_icon_batt) {
+        ui_battery_icon_set(s_icon_batt, snap.batt_soc, snap.batt_low);
+    }
+    ui_battery_refresh(&cfg, &snap);
 
     /* Temperature hero card state styling */
     if (snap.state == ALERT_STATE_LOW_TEMP) {
@@ -826,6 +861,8 @@ void ui_main_init(void)
     s_badge_ble = create_badge(badge_row, "BLE HT");
     s_badge_bme = create_badge(badge_row, "BME280");
     s_badge_batt = create_badge(badge_row, "BATT --");
+    lv_obj_add_flag(s_badge_batt, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(s_badge_batt, on_badge_batt, LV_EVENT_CLICKED, NULL);
 
     /* ---- Temperature Hero Card ---- */
     s_card_temp = create_card(scr, 24, 88, 672, 290);
@@ -949,6 +986,25 @@ void ui_main_init(void)
     lv_label_set_text(s_lbl_silence, "SILENCE");
     lv_obj_set_style_text_font(s_lbl_silence, &lv_font_montserrat_24, 0);
     lv_obj_center(s_lbl_silence);
+
+    /* ---- The battery page: over everything above the bottom row of buttons ---- */
+    ui_battery_create(scr, 1160);
+
+    /* ---- Bottom Middle: battery icon (to the battery page) / thermometer (back) ---- */
+    s_btn_page = lv_button_create(scr);
+    lv_obj_set_size(s_btn_page, 248, 80);
+    lv_obj_set_pos(s_btn_page, 196, 1280 - 24 - 80);
+    lv_obj_set_style_bg_color(s_btn_page, COL_CARD, 0);
+    lv_obj_set_style_border_color(s_btn_page, COL_CARD_BORDER, 0);
+    lv_obj_set_style_border_width(s_btn_page, 2, 0);
+    lv_obj_set_style_radius(s_btn_page, 18, 0);
+    lv_obj_remove_flag(s_btn_page, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(s_btn_page, on_toggle_page, LV_EVENT_CLICKED, NULL);
+    s_icon_batt = ui_battery_icon_create(s_btn_page);
+    lv_obj_center(s_icon_batt);
+    s_icon_thermo = ui_thermo_icon_create(s_btn_page);
+    lv_obj_center(s_icon_thermo);
+    lv_obj_add_flag(s_icon_thermo, LV_OBJ_FLAG_HIDDEN);
 
     /* ---- Lower-Left Eagle / Globe Unit Toggle Button ---- */
     s_btn_unit = lv_button_create(scr);

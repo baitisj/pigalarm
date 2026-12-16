@@ -14,6 +14,7 @@
  */
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include "bms_jbd.h"
 #include "sdkconfig.h"
@@ -21,6 +22,9 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+#define BLE_BMS_CELLS_MAX 8
+#define BLE_BMS_TREND_MAX 720       /* pack voltage per good poll: 24 h at the 120 s default */
 
 typedef struct {
     bool enabled;               /* a battery is configured (CONFIG_PIGALARM_BMS_ENABLE and a name or address) */
@@ -30,6 +34,10 @@ typedef struct {
     uint32_t reads;             /* good reads since boot */
     uint32_t fails;             /* failed polls in a row */
     char last_error[32];        /* why the last poll failed ("" after a good one) */
+    uint16_t cell_mv[BLE_BMS_CELLS_MAX];   /* cell voltages, mV, cell 1 first (from the last poll) */
+    uint8_t n_cell_mv;          /* how many (0: none read yet) */
+    char kind[20];              /* the BMS's protocol: "JBD" or "Eco-Worthy BMC" ("" until read) */
+    char label[20];             /* the battery's name for people (CONFIG_PIGALARM_BMS_LABEL) */
 } ble_bms_status_t;
 
 /* Called (from the NimBLE host task) after every poll, good or not. Keep it short. */
@@ -39,6 +47,9 @@ void ble_bms_set_cb(ble_bms_cb_t cb);
 
 /* Thread-safe copy of the battery's status. */
 void ble_bms_get_status(ble_bms_status_t *out);
+
+/* The pack voltage of the last good polls, 1/100 V, oldest first, into cv[max]: how many. */
+size_t ble_bms_get_trend(uint16_t *cv, size_t max);
 
 #if CONFIG_PIGALARM_BLE_ENABLE && CONFIG_BT_NIMBLE_ENABLED
 /* For ble_nus_client.c, which owns the scan and the connect procedure (host task only): */

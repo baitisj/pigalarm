@@ -61,6 +61,10 @@ size_t bms_jbd_framer_feed(bms_jbd_framer_t *f, const uint8_t *data, size_t len,
 /* Decode a basic-information answer (from bms_jbd_framer_feed). False when it is not one. */
 bool bms_jbd_parse_basic(const uint8_t *frame, size_t len, bms_jbd_basic_t *out);
 
+/* Decode a cell-voltage answer (0x04) into mv[] (millivolts, cell 1 first). Returns how many
+ * cells (at most max), 0 when it is not one. */
+size_t bms_jbd_parse_cells(const uint8_t *frame, size_t len, uint16_t *mv, size_t max);
+
 #ifdef __cplusplus
 }
 #endif
