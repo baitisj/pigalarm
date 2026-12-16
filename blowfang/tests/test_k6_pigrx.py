@@ -665,3 +665,42 @@ def test_any_alert_counts_as_a_heartbeat():
     ret, said, *_ = play(air, PIG_SECONDS=24, **BEAT)
     assert not [l for l in said if l.startswith(("pig beat", "pig alarm"))], said
     assert "pig ring PING" not in said and said.count("pig ring CLEAR") == 2, said
+
+
+# ---- the repeater battery (Jeff, 2026-12-15): the P4 reads its BMS over BLE; BATT LOW latches like
+# ALERT, BATT OK rings once, and BEAT's B= shows the charge between alarms
+@need_clang
+def test_battery_low_latches_and_ok_rings_once():
+    air = LinkAir([(2_000_000, pig(1, b"BATT LOW SOC=9 MIN=10 V=12.85"), False),
+                   (22_000_000, pig(2, b"BATT OK SOC=16 MIN=10 V=13.20"), False)])
+    ret, said, board, *_ = play(air, keypad=quiet_keys(12), PIG_SECONDS=30)
+    assert "pig alarm BATT" in said and any(l.startswith("pig quiet BATT ms=") for l in said), said
+    assert "pig ring BATTOK" in said and said[-1] == "pig end rx=02 rings=02 bad=00", said
+    fr = frames_showing("BATTERY", "9%")
+    assert fr and fr[0]["text"][1] == "MIN 10%  12.85V", [f["text"] for f in LAST["lcd"]["frames"]]
+    assert fr[0]["text"][5] == "HOLD * 3S, THEN # 3S"
+    ok = frames_showing("BATTERY", "OK 16%")
+    assert ok and ok[0]["text"][1] == "MIN 10%  13.20V", [f["text"] for f in LAST["lcd"]["frames"]]
+
+
+@need_clang
+def test_battery_ok_while_low_rings_keeps_ringing():
+    air = LinkAir([(2_000_000, pig(1, b"BATT LOW SOC=9 MIN=10"), False),
+                   (8_000_000, pig(2, b"BATT OK SOC=16 MIN=10"), False)])
+    ret, said, *_ = play(air, keypad=quiet_keys(16), PIG_SECONDS=10)
+    assert said.count("pig alarm BATT") == 1 and any(l.startswith("pig quiet BATT ms=") for l in said), said
+    fr = frames_showing("BATTERY", "OK 16%")
+    assert fr and fr[0]["text"][1] == "RINGING: BATTERY LOW", [f["text"] for f in LAST["lcd"]["frames"]]
+
+
+@need_clang
+def test_beat_shows_the_battery():
+    air = LinkAir([(2_000_000, pig(1, b"BEAT TEMP=21.50 U=F B=87"), False)])
+    ret, said, board, *_ = play(air, PIG_SECONDS=8, **BEAT)
+    assert not board.spans("spk") and said[-1] == "pig end rx=01 rings=00 bad=00", said
+    assert LAST["lcd"]["frames"][-1]["text"][1] == "RX 01  BATTERY 87%"
+    # lost, then the radar screen keeps the last charge
+    air = LinkAir([(2_000_000, pig(1, b"BEAT TEMP=21.50 U=F B=87"), False)])
+    ret, said, *_ = play(air, PIG_SECONDS=16, **BEAT)
+    fr = frames_radar("NO BEAT", "0 MIN")
+    assert fr and fr[0]["text"][1] == "LAST NONE B=87%", [f["text"] for f in LAST["lcd"]["frames"]]

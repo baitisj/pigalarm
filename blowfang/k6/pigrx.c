@@ -224,7 +224,11 @@ K6_MODULE_NAME("PIGALARM");
 #ifndef PIG_RING_BEAT
 #define PIG_RING_BEAT "R"          /* a purr: HEARTBEAT OK */
 #endif
+#ifndef PIG_RING_BATT
+#define PIG_RING_BATT "L_W_W"      /* BATT LOW: the repeater's battery at or under the P4's MIN */
+#endif
 #define PIG_NOBEAT PIG_KINDS       /* the K6's own alarm: no heartbeat (not a packet's kind) */
+#define PIG_BATTOK (PIG_KINDS + 1) /* BATT OK (BATT is BATT LOW): rings once */
 
 /* FD6818 registers (BK4819 numbering) and values, as minilink.c */
 #define R_IRQ 0x02
@@ -287,6 +291,7 @@ typedef struct {
   uint32_t t_sync, t_rd, t_last, n_rx, n_bad, n_rings, t_hold, t_step;
   uint32_t t_beat, t_heard, t_ping;  /* the heartbeat's clock, the last packet of ours, the last ping */
   uint8_t lost, back;               /* no heartbeat for 6 minutes (the icon); heard again since */
+  char batt[4];                     /* the repeater battery's last B= or SOC= (percent), "" before any */
   int r2b, peak;
   char big[2][BIG_COLS + 1];        /* the screen's two big lines */
   char small[22];                   /* its small line 1 */
@@ -527,16 +532,18 @@ static int quiet(pig_t *c, uint32_t now) {
 
 static int latched(int kind) {
   return kind == PIG_ALERT || kind == PIG_FAULT || kind == PIG_LOST || kind == PIG_NOBEAT ||
-         (PIG_LATCH_TEST && kind == PIG_TEST);
+         kind == PIG_BATT || (PIG_LATCH_TEST && kind == PIG_TEST);
 }
 
 /* a kind's word for the cable's lines */
-static const char *kword(int kind) { return kind == PIG_NOBEAT ? "NOBEAT" : pig_word(kind); }
+static const char *kword(int kind) {
+  return kind == PIG_NOBEAT ? "NOBEAT" : kind == PIG_BATTOK ? "BATTOK" : pig_word(kind);
+}
 
 /* ---- the screen (level 6 on): a 5x7 font drawn twice its size ---- */
 
 /* the big font's characters ('`' is the degree sign) and their columns, bit 0 the top row */
-static const char BIG_CH[] = " !-.0123456789:?ABCDEFGHIJKLMNOPQRSTUVWXYZ`";
+static const char BIG_CH[] = " !-.0123456789:?ABCDEFGHIJKLMNOPQRSTUVWXYZ`%";
 static const uint8_t BIG[][5] = {
     {0x00, 0x00, 0x00, 0x00, 0x00}, {0x00, 0x00, 0x5F, 0x00, 0x00}, {0x08, 0x08, 0x08, 0x08, 0x08},
     {0x00, 0x60, 0x60, 0x00, 0x00}, {0x3E, 0x51, 0x49, 0x45, 0x3E}, {0x00, 0x42, 0x7F, 0x40, 0x00},
@@ -552,7 +559,7 @@ static const uint8_t BIG[][5] = {
     {0x7F, 0x09, 0x19, 0x29, 0x46}, {0x46, 0x49, 0x49, 0x49, 0x31}, {0x01, 0x01, 0x7F, 0x01, 0x01},
     {0x3F, 0x40, 0x40, 0x40, 0x3F}, {0x1F, 0x20, 0x40, 0x20, 0x1F}, {0x3F, 0x40, 0x38, 0x40, 0x3F},
     {0x63, 0x14, 0x08, 0x14, 0x63}, {0x07, 0x08, 0x70, 0x08, 0x07}, {0x61, 0x51, 0x49, 0x45, 0x43},
-    {0x00, 0x06, 0x09, 0x09, 0x06}};
+    {0x00, 0x06, 0x09, 0x09, 0x06}, {0x23, 0x13, 0x08, 0x64, 0x62}};
 
 static const uint8_t *big_glyph(char ch) {
   int i;
@@ -623,19 +630,28 @@ static void show(pig_t *c, int kind) {
   has_t = pig_field(s, n, "TEMP=", v, (int)sizeof v) > 0 && pig_centi(v, &t);
   c->show = (uint8_t)kind;
   b0 = kind == PIG_ALERT ? "TOO COLD" : kind == PIG_TEST ? "TEST" : kind == PIG_FAULT ? "SENSOR"
-     : kind == PIG_CLEAR ? "TEMP OK" : kind == PIG_BEAT ? "HEARTBEAT" : "BT LINK";
+     : kind == PIG_CLEAR ? "TEMP OK" : kind == PIG_BEAT ? "HEARTBEAT"
+     : kind == PIG_BATT || kind == PIG_BATTOK ? "BATTERY" : "BT LINK";
   if (kind == PIG_FAULT) b1 = "FAULT";
   else if (kind == PIG_LOST) b1 = "LOST!";
   else if (kind == PIG_LINK || kind == PIG_BEAT) b1 = "OK";
   *put(c->big[0], b0) = 0;
   p = c->big[1];
-  if (*b1) p = put(p, b1);
+  if (kind == PIG_BATT || kind == PIG_BATTOK) {   /* BATTERY / 9%, BATTERY / OK 16% */
+    if (kind == PIG_BATTOK) p = put(p, "OK ");
+    p = c->batt[0] ? put(put(p, c->batt), "%") : put(p, "--");
+  } else if (*b1) p = put(p, b1);
   else if (has_t) p = pig_temp_text(p, t, u, '`');
   else p = put(p, "--");
   *p = 0;
   /* the small line: the limit, the last temperature, or the counts */
   p = c->small;
-  if (kind == PIG_ALERT && pig_field(s, n, "THRESH=", v, (int)sizeof v) > 0 && pig_centi(v, &th))
+  if (kind == PIG_BATT || kind == PIG_BATTOK) {   /* MIN 10%  12.85V */
+    if (pig_field(s, n, "MIN=", v, 4) > 0) p = put(put(put(p, "MIN "), v), "%  ");
+    if (pig_field(s, n, "V=", v, 7) > 0) p = put(put(p, v), "V");
+  } else if (kind == PIG_BEAT && c->batt[0])
+    p = put(put(put(p, "BATTERY "), c->batt), "%");
+  else if (kind == PIG_ALERT && pig_field(s, n, "THRESH=", v, (int)sizeof v) > 0 && pig_centi(v, &th))
     p = pig_temp_text(put(p, "LIMIT "), th, u, ' ');
   else if (kind == PIG_LOST && has_t)
     p = pig_temp_text(put(p, "LAST "), t, u, ' ');
@@ -778,7 +794,8 @@ static void ring_pause(ring_t *r, uint32_t ms) {
 static const char *calls(int kind) {
   return kind == PIG_ALERT ? PIG_RING_ALERT : kind == PIG_FAULT ? PIG_RING_FAULT
        : kind == PIG_TEST ? PIG_RING_TEST : kind == PIG_LOST ? PIG_RING_LOST
-       : kind == PIG_NOBEAT ? PIG_RING_NOBEAT : kind == PIG_BEAT ? PIG_RING_BEAT : PIG_RING_CLEAR;
+       : kind == PIG_NOBEAT ? PIG_RING_NOBEAT : kind == PIG_BEAT ? PIG_RING_BEAT
+       : kind == PIG_BATT ? PIG_RING_BATT : PIG_RING_CLEAR;
 }
 
 static void ring_calls(ring_t *r, const char *s) {
@@ -895,8 +912,17 @@ static int heard(pig_t *c) {
   p = put(c->ln, "pig t ");
   for (i = PIG_TAG_LEN; i < n && i < PIG_TAG_LEN + 50; i++) *p++ = (char)c->in[4 + i];
   say(c, p);
+  if (kind == PIG_BEAT || kind == PIG_BATT) {   /* the repeater battery: BEAT's B=, BATT's SOC= */
+    const uint8_t *s = c->in + 4 + PIG_TAG_LEN;
+    char v[4];
+    int m = n - PIG_TAG_LEN;
+    if (pig_field(s, m, kind == PIG_BATT ? "SOC=" : "B=", v, (int)sizeof v) >= 0)
+      *put(c->batt, v[0] >= '0' && v[0] <= '9' ? v : "") = 0;   /* NA: not known */
+    if (kind == PIG_BATT && m > 6 && s[5] == 'O' && s[6] == 'K') kind = PIG_BATTOK;
+  }
   if (kind == PIG_BEAT && !c->back) {   /* an ordinary heartbeat: counted, the screen kept */
-    p = hex2(put(hex2(put(c->small, "RX "), c->n_rx), "  RINGS "), c->n_rings);
+    p = hex2(put(c->small, "RX "), c->n_rx);
+    p = c->batt[0] ? put(put(put(p, "  BATTERY "), c->batt), "%") : hex2(put(p, "  RINGS "), c->n_rings);
     *p = 0;
     c->redraw = 1;
     return PIG_NONE;
@@ -906,7 +932,8 @@ static int heard(pig_t *c) {
   if (c->alarm && kind != c->alarm && !latched(kind)) {
     p = put(c->small, "RINGING: ");
     p = put(p, c->alarm == PIG_ALERT ? "TOO COLD" : c->alarm == PIG_FAULT ? "SENSOR FAULT"
-             : c->alarm == PIG_LOST ? "BT LINK LOST" : c->alarm == PIG_NOBEAT ? "HEARTBEAT?" : "TEST");
+             : c->alarm == PIG_LOST ? "BT LINK LOST" : c->alarm == PIG_NOBEAT ? "HEARTBEAT?"
+             : c->alarm == PIG_BATT ? "BATTERY LOW" : "TEST");
     *p = 0;
   }
   return kind;
@@ -925,6 +952,7 @@ static void beat_show(pig_t *c, uint32_t now, int alarm_now) {
   *put(dec(c->big[1], min), " MIN") = 0;
   p = put(c->small, "LAST ");
   p = put(p, c->show ? kword(c->show) : "NONE");
+  if (c->batt[0]) p = put(put(put(p, " B="), c->batt), "%");   /* the repeater battery, as last heard */
   *p = 0;
 }
 
