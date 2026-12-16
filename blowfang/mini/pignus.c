@@ -131,12 +131,18 @@ static char pig_held[BT_NUS_LINE_MAX];  /* a P4 line held back behind the Mini's
 #ifndef PIG_SELF_LONG
 #define PIG_SELF_LONG 0                 /* 1: lines as long as the P4's longest (35 characters) */
 #endif
+#ifndef PIG_SELF_CLEAR
+#define PIG_SELF_CLEAR 0                /* 1: CLEAR lines only */
+#endif
 static const char *const pig_self[] = {
 #if PIG_SELF_LONG
     "TEST TEMP=-12.34 THRESH=-10.00 U=F",
     "ALERT TEMP=-12.34 THRESH=-10.00 U=F",
     "CLEAR TEMP=-12.34 THRESH=-10.00 U=F",
     "FAULT BME280_LOST TEMP=NA U=F",
+#elif PIG_SELF_CLEAR
+    /* only CLEARs: a K6 in service rings once for each and latches nothing (a sweep at night) */
+    "CLEAR TEMP=12.34",
 #else
     "TEST TEMP=21.50",
     "ALERT TEMP=1.20 THRESH=2.00",
@@ -369,8 +375,10 @@ int bt_app_poll(uint32_t now) {
     {
       /* tone 1 gains (mark 1200 Hz, space 2200 Hz). 1: flat, then the space 4, 6 and 8 dB up;
          the Pluto read every one of them at 3.3-4.0 kHz deviation, the twist under 2 dB: the
-         transmitter's limiter (pigafsk-7). 2: a ladder under it, the space some 4 dB up */
-      static const uint8_t g[2][4][2] = {
+         transmitter's limiter (pigafsk-7). 2: a ladder under it, the space some 4 dB up.
+         3 (12-15 evening): the space under the mark, since the repeater's output had the space
+         13 dB over the mark at 0x18 / 0x24 (p4rep-1: mark 1.1 kHz, space 4.7 kHz deviation) */
+      static const uint8_t g[3][4][2] = {
           {
               {0x40, 0x40},
               {0x30, 0x4C},
@@ -383,8 +391,14 @@ int bt_app_poll(uint32_t now) {
               {0x10, 0x18},
               {0x18, 0x24},
           },
+          {
+              {0x18, 0x18},
+              {0x24, 0x18},
+              {0x30, 0x14},
+              {0x30, 0x0E},
+          },
       };
-      int k = (int)(pig_seq % 4u), w = PIG_AFSK_SWEEP > 1;
+      int k = (int)(pig_seq % 4u), w = PIG_AFSK_SWEEP - 1;
       afsk_gain_mark = g[w][k][0];
       afsk_gain_space = g[w][k][1];
       afsk_ssid = k + 1;
