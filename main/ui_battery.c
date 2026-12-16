@@ -90,7 +90,10 @@ lv_obj_t *ui_battery_icon_create(lv_obj_t *parent)
     lv_obj_t *nub = box(icon, 86, 15, 10, 22, 4);
     lv_obj_set_style_bg_color(nub, COL_TEXT, 0);
     lv_obj_set_style_bg_opa(nub, LV_OPA_COVER, 0);
-    lv_obj_t *fill = box(body, 10, 10, 66, 32, 4);         /* child 0 of the body: the charge */
+    /* child 0 of the body: the charge, 5 px inside the 5 px border on every side (a child's
+     * position counts from inside the border, so it is aligned, not placed) */
+    lv_obj_t *fill = box(body, 0, 0, 66, 32, 4);
+    lv_obj_align(fill, LV_ALIGN_LEFT_MID, 5, 0);
     lv_obj_set_style_bg_opa(fill, LV_OPA_COVER, 0);
     ui_battery_icon_set(icon, -1, false);
     return icon;
