@@ -89,6 +89,9 @@ should be accompanied by a short synthetic pig purring noise."
   clock again (pings again after 6 more minutes). The first packet heard after a loss clears
   the icon, and a BEAT then shows `HEARTBEAT` / `OK` with a short purr (about 330 Hz, pulsing
   at 31 Hz); any other kind shows and rings as usual.
+- The repeater battery (pigalarm PR 22): the K6 keeps the last `B=` (BEAT) or `SOC=` (BATT)
+  and shows it on the small line, `RX 03  BATTERY 87%` for an ordinary beat and
+  `LAST ALERT B=87%` on the radar screen. `B=NA` clears it.
 - Cable lines: `pig beat lost ms=...`, `pig ring PING`, `pig alarm NOBEAT`, `pig quiet NOBEAT`,
   `pig beat ok`.
 - `host/pig_host.c` writes `ping.wav` and `purr.wav` next to `wheek.wav` as a preview.
@@ -109,6 +112,8 @@ three seconds (provide directions at the bottom of the display)."
 | LINK | BT LINK / OK | RX, rings | `C_C` | once |
 | NOBEAT (the K6's own) | HEARTBEAT? / 12 MIN | LAST ALERT (the last kind heard) | `P\|W_W` (`P` the sonar ping) | silenced |
 | BEAT after a loss | HEARTBEAT / OK | RX, rings | `R` (the purr) | once |
+| BATT (LOW) | BATTERY / 9% | MIN 10%  12.85V | `L_W_W` | silenced |
+| BATT OK | BATTERY / OK 16% | MIN 10%  13.20V | `C_C` | once |
 
 An alarm repeats its ring, with 500 ms between rounds, until someone holds **\*** for 3 s and
 then **#** for 3 s. # has to come within 10 s of letting go of *, or the sequence starts over.
