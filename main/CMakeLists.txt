@@ -2,6 +2,7 @@ idf_component_register(
     SRCS
         main.c
         app_config.c
+        batt_alarm.c
         bench_console.c
         bme280_sensor.c
         alert_manager.c

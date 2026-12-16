@@ -178,11 +178,14 @@ menu "PigAlarm Configuration"
                 Mini. The charge rides the heartbeat (B=) and a low charge sends BATT LOW.
 
         config PIGALARM_BMS_NAME
-            string "Battery's advertised name"
+            string "Battery's advertised name (optional)"
             depends on PIGALARM_BMS_ENABLE
-            default "BATT_29C3"
+            default ""
             help
-                The name the battery advertises (the Eco-Worthy app shows it). Exact match.
+                The name the battery advertises. Exact match. Leave it empty when several
+                batteries share one: Jeff's Eco-Worthy batteries advertise their BMS model,
+                "DP04S007L4S120A", not the "BATT_29C3" the app shows (hamlet, bms-scan-4,
+                2026-12-15), so the repeater's is found by its address (below).
 
         config PIGALARM_BMS_ADDR
             string "Battery's Bluetooth address (optional)"
@@ -198,7 +201,7 @@ menu "PigAlarm Configuration"
             help
                 sha256 of "AA:BB:CC:DD:EE:FF" (upper case): matches the battery by its address
                 without writing the address into this public repository. The default is the
-                repeater's battery, BATT_29C3.
+                repeater's battery, BATT_29C3 (its sha256 matched it on hamlet, bms-scan-4).
 
         config PIGALARM_BMS_POLL_SEC
             int "Seconds between battery reads"
@@ -213,6 +216,25 @@ menu "PigAlarm Configuration"
             help
                 BATT LOW goes out when the state of charge is at or below this (0: no alarm).
                 Changed on the Settings screen and saved in NVS.
+
+        config PIGALARM_BATT_LOW_CV
+            int "Default low-voltage alarm (hundredths of a volt)"
+            range 0 1400
+            default 1200
+            help
+                BATT LOW also goes out when the pack voltage is at or below this (0: no voltage
+                alarm). 1200 = 12.00 V, 3.00 V a cell on a 4-cell LiFePO4 pack: near empty.
+                The BMS's state of charge is a coulomb count that drifts (it read 95 % at
+                11.60 V on 2026-12-15), so the voltage is the safer trigger. Changed on the
+                Settings screen and saved in NVS.
+
+        config PIGALARM_BATT_HYST_CV
+            int "Low-voltage clear hysteresis (hundredths of a volt)"
+            range 10 200
+            default 80
+            help
+                The voltage alarm clears once the pack is back at threshold + this (12.80 V by
+                default), and the charge alarm is clear too.
 
         config PIGALARM_BATT_HYST_PCT
             int "Low-battery clear hysteresis (%)"
