@@ -280,7 +280,7 @@ def test_alert_rings_until_star_then_hash():
     # the screen: TOO COLD and 34.2 F (1.20 C) in big letters, the limit, the directions
     fr = frames_showing("TOO COLD", "34.2`F")
     assert fr, [f["text"] for f in LAST["lcd"]["frames"]]
-    assert fr[0]["text"][0] == "PIGALARM 440.850" and fr[0]["text"][1] == "LIMIT 35.6 F"
+    assert fr[0]["text"][0] == "PIG RX 1  RINGS 0" and fr[0]["text"][1] == "LIMIT 35.6 F"
     assert fr[0]["text"][5] == "HOLD * 3S, THEN # 3S"
     assert any(f["text"][5] == "NOW HOLD # FOR 3S" for f in fr)
     end = LAST["lcd"]["frames"][-1]
@@ -638,7 +638,7 @@ def test_heartbeat_is_quiet_and_keeps_the_watch_off():
     assert said[-1] == "pig end rx=03 rings=00 bad=00" and ret == 0, said
     assert not board.spans("spk") and not board.spans("light")
     end = LAST["lcd"]["frames"][-1]
-    assert end["text"][1] == "RX 03  RINGS 00" and end["wf"] == big_rows("LISTENING", ""), end["text"]
+    assert end["text"][0] == "PIG RX 3  RINGS 0" and end["text"][1] == "HEARTBEAT OK" and end["wf"] == big_rows("LISTENING", ""), end["text"]
 
 
 @need_clang
@@ -698,7 +698,7 @@ def test_beat_shows_the_battery():
     air = LinkAir([(2_000_000, pig(1, b"BEAT TEMP=21.50 U=F B=87"), False)])
     ret, said, board, *_ = play(air, PIG_SECONDS=8, **BEAT)
     assert not board.spans("spk") and said[-1] == "pig end rx=01 rings=00 bad=00", said
-    assert LAST["lcd"]["frames"][-1]["text"][1] == "RX 01  BATTERY 87%"
+    assert LAST["lcd"]["frames"][-1]["text"][1] == "BATTERY 87%"
     # lost, then the radar screen keeps the last charge
     air = LinkAir([(2_000_000, pig(1, b"BEAT TEMP=21.50 U=F B=87"), False)])
     ret, said, *_ = play(air, PIG_SECONDS=16, **BEAT)

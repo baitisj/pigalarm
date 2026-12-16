@@ -588,18 +588,26 @@ static void big_line(uint8_t *bm, int y0, const char *s) {
   }
 }
 
+/* PIG_HZ as "145.750" */
+static char *mhz(char *p) {
+  p = dec(p, PIG_HZ / 1000000u);
+  *p++ = '.';
+  *p++ = (char)('0' + PIG_HZ / 100000u % 10u);
+  *p++ = (char)('0' + PIG_HZ / 10000u % 10u);
+  *p++ = (char)('0' + PIG_HZ / 1000u % 10u);
+  return p;
+}
+
 static void screen(pig_t *c) {
   const k6_api_t *api = c->api;
   char *p;
   unsigned i;
   c->redraw = 0;
   if (api->level < 6) return;
-  p = put(c->ln, "PIGALARM ");
-  p = dec(p, PIG_HZ / 1000000u);
-  *p++ = '.';
-  *p++ = (char)('0' + PIG_HZ / 100000u % 10u);
-  *p++ = (char)('0' + PIG_HZ / 10000u % 10u);
-  *p++ = (char)('0' + PIG_HZ / 1000u % 10u);
+  /* the top line: the counts in decimal, always in view (Jeff, 2026-12-15: a field test's tally
+     must be readable off the screen afterwards) */
+  p = dec(put(c->ln, "PIG RX "), c->n_rx);
+  p = dec(put(p, "  RINGS "), c->n_rings);
   *p = 0;
   api->lcd_text(0, c->ln);
   api->lcd_text(1, c->small);
@@ -669,7 +677,7 @@ static void show(pig_t *c, int kind) {
   else if (kind == PIG_LOST)
     p = put(p, "NO P4 FOR 2 MIN");
   else
-    p = hex2(put(hex2(put(p, "RX "), c->n_rx), "  RINGS "), c->n_rings);
+    p = mhz(put(p, "ON "));
   *p = 0;
 }
 
@@ -932,8 +940,8 @@ static int heard(pig_t *c) {
     if (kind == PIG_BATT && m > 6 && s[5] == 'O' && s[6] == 'K') kind = PIG_BATTOK;
   }
   if (kind == PIG_BEAT && !c->back) {   /* an ordinary heartbeat: counted, the screen kept */
-    p = hex2(put(c->small, "RX "), c->n_rx);
-    p = c->batt[0] ? put(put(put(p, "  BATTERY "), c->batt), "%") : hex2(put(p, "  RINGS "), c->n_rings);
+    p = c->small;
+    p = c->batt[0] ? put(put(put(p, "BATTERY "), c->batt), "%") : put(p, "HEARTBEAT OK");
     *p = 0;
     c->redraw = 1;
     return PIG_NONE;
@@ -1023,7 +1031,7 @@ __attribute__((noinline)) static int run(const k6_api_t *api, pig_t *c) {
   rf_arm(c);
 #endif
   *put(c->big[0], "LISTENING") = 0;
-  *put(c->small, "RX 00  RINGS 00") = 0;
+  *mhz(put(c->small, "ON ")) = 0;
   screen(c);
   t0 = api->ms();
   c->t_beat = c->t_heard = t0;      /* the heartbeat's clock runs from the start */

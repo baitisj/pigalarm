@@ -90,7 +90,7 @@ should be accompanied by a short synthetic pig purring noise."
   the icon, and a BEAT then shows `HEARTBEAT` / `OK` with a short purr (about 330 Hz, pulsing
   at 31 Hz); any other kind shows and rings as usual.
 - The repeater battery (pigalarm PR 22): the K6 keeps the last `B=` (BEAT) or `SOC=` (BATT)
-  and shows it on the small line, `RX 03  BATTERY 87%` for an ordinary beat and
+  and shows it on the small line, `BATTERY 87%` for an ordinary beat and
   `LAST ALERT B=87%` on the radar screen. `B=NA` clears it.
 - Cable lines: `pig beat lost ms=...`, `pig ring PING`, `pig alarm NOBEAT`, `pig quiet NOBEAT`,
   `pig beat ok`.
@@ -105,16 +105,19 @@ three seconds (provide directions at the bottom of the display)."
 | Kind | Big letters | Small line | Ring (`W` wheek, `L` long wheek, `C` chirp, `_` 100 ms, `\|` 500 ms) | Until |
 | --- | --- | --- | --- | --- |
 | ALERT | TOO COLD / 34.2°F | LIMIT 35.6 F | `WW_L\|WW_L\|WW_L` | silenced |
-| FAULT | SENSOR / FAULT | RX, rings | `W_W_W\|W_W_W` | silenced |
+| FAULT | SENSOR / FAULT | ON 145.750 | `W_W_W\|W_W_W` | silenced |
 | LOST | BT LINK / LOST! | LAST 64.8 F (or NO P4 FOR 2 MIN) | `L_L_L` | silenced |
-| TEST | TEST / 70.7°F | RX, rings | `W_L` | silenced (`-D PIG_LATCH_TEST=0`: once) |
-| CLEAR | TEMP OK / 38.1°F | RX, rings | `C_C` | once |
-| LINK | BT LINK / OK | RX, rings | `C_C` | once |
+| TEST | TEST / 70.7°F | ON 145.750 | `W_L` | silenced (`-D PIG_LATCH_TEST=0`: once) |
+| CLEAR | TEMP OK / 38.1°F | ON 145.750 | `C_C` | once |
+| LINK | BT LINK / OK | ON 145.750 | `C_C` | once |
 | NOBEAT (the K6's own) | HEARTBEAT? / 12 MIN | LAST ALERT (the last kind heard) | `P\|W_W` (`P` the sonar ping) | silenced |
-| BEAT after a loss | HEARTBEAT / OK | RX, rings | `R` (the purr) | once |
+| BEAT after a loss | HEARTBEAT / OK | ON 145.750 | `R` (the purr) | once |
 | BATT (LOW) | BATTERY / 9% | MIN 10%  12.85V | `L_W_W` | silenced |
 | BATT OK | BATTERY / OK 16% | MIN 10%  13.20V | `C_C` | once |
 | BATT by volts (`VMIN=`) | BATTERY / 11.60V (OK 12.60V) | VMIN 12.00V  95% | as BATT / BATT OK | as BATT / BATT OK |
+
+The top line always shows the counts in decimal, `PIG RX 12  RINGS 3` (packets read, rings
+since the module started), so a field test's tally can be read off the screen afterwards.
 
 An alarm repeats its ring, with 500 ms between rounds, until someone holds **\*** for 3 s and
 then **#** for 3 s. # has to come within 10 s of letting go of *, or the sequence starts over.
