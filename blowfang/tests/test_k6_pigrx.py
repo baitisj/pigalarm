@@ -572,3 +572,96 @@ def test_menu_in_the_plain_build_is_any_key():
     air = LinkAir([])
     ret, said, *_ = play(air, keypad=[(3, 4.5, "M")], PIG_SECONDS=20)
     assert "pig menu" not in said and said[-1] == "pig end rx=00 rings=00 bad=00", said
+
+
+# ---- the heartbeat watch (Jeff, 2026-12-15): the Mini sends PIG BEAT every 5 min; past 6 min with
+# nothing heard the K6 pings every 15 s with one flash and shows a radar icon, at 12 min it rings
+# HEARTBEAT? until * then #; a heartbeat after a loss purrs and shows HEARTBEAT OK. The tests run
+# it on short windows: lost at 10 s, a ping every 5 s, the alarm at 30 s.
+BEAT = dict(PIG_WATCH=1, PIG_BEAT_PING_MS="10000u", PIG_BEAT_ALARM_MS="30000u", PIG_PING_EVERY_MS="5000u")
+RADAR = [0x00C0, 0x0738, 0x0C0C, 0x1816, 0x1022, 0x1042, 0x20C1,
+         0x20C1, 0x1302, 0x1302, 0x1806, 0x0C0C, 0x0738, 0x00C0]
+
+
+def frames_radar(top, bottom):
+    """the frames showing two big lines and the radar icon at the top right"""
+    want = [bytearray(r) for r in big_rows(top, bottom)]
+    for i, v in enumerate(RADAR):
+        want[i][14] |= (v << 2) >> 8 & 0xFF
+        want[i][15] |= (v << 2) & 0xFF
+    want = [bytes(r) for r in want]
+    return [f for f in LAST["lcd"]["frames"] if f["wf"] == want]
+
+
+@need_clang
+def test_watch_fits_the_resident_module():
+    code, entry = build("pigrx", PIG_STAY=1, PIG_AFSK=1)
+    assert len(code) <= BLOCK and entry == 16, len(code)
+
+
+@need_clang
+def test_no_heartbeat_pings_then_rings_heartbeat():
+    ret, said, board, tx, *_ = play(LinkAir([]), keypad=quiet_keys(33), PIG_SECONDS=46, **BEAT)
+    lost = [l for l in said if l.startswith("pig beat lost ms=")]
+    assert len(lost) == 1 and 10_000 <= int(lost[0].split("=")[1]) < 10_500, said
+    i, j = said.index(lost[0]), said.index("pig alarm NOBEAT")
+    assert said[i + 1:j] == ["pig ring PING"] * 4, said          # at 10, 15, 20, 25 s
+    q = [l for l in said if l.startswith("pig quiet NOBEAT ms=")]
+    assert len(q) == 1, said
+    # silenced at ~39.8 s (# held 3 s from 36.8 s): the clock starts again, so nothing more rings before the end at 46 s
+    assert said[said.index(q[0]) + 1:] == ["pig end rx=00 rings=01 bad=00"], said
+    assert "log" not in tx
+    # each ping: one short flash, not the strobe
+    light = board.spans("light")
+    pings = [(a, b) for a, b in light if a < 29_000_000]
+    assert len(pings) == 4 and all(b - a < 200_000 for a, b in pings), pings
+    assert [round(a / 5e6) for a, _ in pings] == [2, 3, 4, 5], pings
+    # and a sound: the speaker on for each ping (under 2 s), then the alarm's long ring
+    spk = board.spans("spk")
+    assert len(spk) == 5 and all(b - a < 2_000_000 for a, b in spk[:4]), spk
+    assert 29.5 < spk[4][0] / 1e6 < 31.5 and 39.5 < spk[4][1] / 1e6 < 41, spk
+    # the screen: the radar icon from the loss on, NO BEAT, then HEARTBEAT? while it rings
+    assert frames_radar("NO BEAT", "0 MIN")
+    fr = frames_radar("HEARTBEAT?", "0 MIN")
+    assert fr and fr[0]["text"][1] == "LAST NONE", [f["text"] for f in LAST["lcd"]["frames"]]
+    assert fr[0]["text"][5] == "HOLD * 3S, THEN # 3S"
+
+
+@need_clang
+def test_heartbeat_is_quiet_and_keeps_the_watch_off():
+    air = LinkAir([(2_000_000, pig(1, b"BEAT TEMP=21.50 U=F"), False),
+                   (11_000_000, pig(2, b"BEAT TEMP=21.40 U=F"), False),
+                   (20_000_000, pig(3, b"BEAT TEMP=21.30 U=F"), False)])
+    ret, said, board, *_ = play(air, PIG_SECONDS=28, **BEAT)
+    assert "pig rx BEAT q=03 r=-40 w=1" in said, said
+    assert not [l for l in said if l.startswith(("pig beat", "pig ring", "pig alarm"))], said
+    assert said[-1] == "pig end rx=03 rings=00 bad=00" and ret == 0, said
+    assert not board.spans("spk") and not board.spans("light")
+    end = LAST["lcd"]["frames"][-1]
+    assert end["text"][1] == "RX 03  RINGS 00" and end["wf"] == big_rows("LISTENING", ""), end["text"]
+
+
+@need_clang
+def test_heartbeat_after_a_loss_purrs_heartbeat_ok():
+    air = LinkAir([(16_000_000, pig(1, b"BEAT TEMP=21.50 U=F"), False)])
+    ret, said, board, *_ = play(air, PIG_SECONDS=24, **BEAT)
+    assert said.count("pig ring PING") == 2, said                # at 10 and 15 s
+    i = said.index("pig beat ok")
+    assert said[i + 1:i + 3] == ["pig rx BEAT q=01 r=-40 w=1", "pig t BEAT TEMP=21.50 U=F"], said
+    assert said[i + 3] == "pig ring BEAT", said                  # the purr, once
+    assert "pig ring PING" not in said[i:], said                 # the watch is quiet again
+    assert said[-1] == "pig end rx=01 rings=01 bad=00", said
+    assert frames_showing("HEARTBEAT", "OK")                     # and the radar icon gone
+    assert not frames_radar("HEARTBEAT", "OK")
+    # the purr: a low hum, under 2 s
+    t_on, t_off = board.spans("spk")[-1]
+    assert t_off - t_on < 2_000_000, (t_on, t_off)
+
+
+@need_clang
+def test_any_alert_counts_as_a_heartbeat():
+    air = LinkAir([(8_000_000, pig(1, b"CLEAR TEMP=3.00 U=F"), False),
+                   (16_000_000, pig(2, b"CLEAR TEMP=3.10 U=F"), False)])
+    ret, said, *_ = play(air, PIG_SECONDS=24, **BEAT)
+    assert not [l for l in said if l.startswith(("pig beat", "pig alarm"))], said
+    assert "pig ring PING" not in said and said.count("pig ring CLEAR") == 2, said

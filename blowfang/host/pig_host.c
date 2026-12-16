@@ -4,7 +4,7 @@
  * PWM (before its RC filter and the speaker).
  *
  *   gcc -std=c11 -Wall -Werror -I blowfang blowfang/host/pig_host.c -o /tmp/pig_host -lm
- *   /tmp/pig_host [wheek.wav]
+ *   /tmp/pig_host [wheek.wav [ping.wav [purr.wav]]]
  * SPDX-License-Identifier: MIT */
 #include <math.h>
 #include <stdio.h>
@@ -104,7 +104,7 @@ static int ring(const char *s, int16_t *buf, int max) {
     }
     wk_t w;
     w.noise = 0;
-    wk_begin(&w, *s == 'L' ? WK_LONG : *s == 'C' ? WK_CHUT : WK_WHEEK);
+    wk_begin(&w, *s == 'L' ? WK_LONG : *s == 'C' ? WK_CHUT : *s == 'P' ? WK_PING : *s == 'R' ? WK_PURR : WK_WHEEK);
     while (!wk_done(&w) && n < max) buf[n++] = (int16_t)wk_sample(&w);
   }
   return n;
@@ -130,6 +130,20 @@ static void put16(FILE *f, uint32_t v) { fputc(v & 255, f), fputc(v >> 8 & 255, 
 
 static int16_t buf[WK_RATE * 8];
 
+static void write_wav(const char *wav, const int16_t *b, int n) {
+  FILE *f = fopen(wav, "wb");
+  if (!f) {
+    check(0, "open the WAV");
+    return;
+  }
+  fwrite("RIFF", 1, 4, f), put32(f, 36 + 2 * (uint32_t)n), fwrite("WAVEfmt ", 1, 8, f);
+  put32(f, 16), put16(f, 1), put16(f, 1), put32(f, WK_RATE), put32(f, WK_RATE * 2), put16(f, 2), put16(f, 16);
+  fwrite("data", 1, 4, f), put32(f, 2 * (uint32_t)n);
+  for (int i = 0; i < n; i++) put16(f, (uint16_t)(int16_t)(b[i] * 32)); /* +-900 counts: +-28800 */
+  fclose(f);
+  printf("     wrote %s\n", wav);
+}
+
 static void test_wheek(const char *wav) {
   int n = ring("W", buf, WK_RATE), peak = 0;
   check(n == 18 * 16 * 16, "a wheek is 288 ms");
@@ -144,24 +158,42 @@ static void test_wheek(const char *wav) {
   n = ring("WW_L|WW_L|WW_L", buf, (int)(sizeof buf / sizeof buf[0]));
   printf("     ALERT ring %.2f s\n", (double)n / WK_RATE);
   check(n > WK_RATE * 4 && n < WK_RATE * 6, "the ALERT ring lasts 4 to 6 s");
-  if (wav) {
-    FILE *f = fopen(wav, "wb");
-    if (!f) {
-      check(0, "open the WAV");
-      return;
-    }
-    fwrite("RIFF", 1, 4, f), put32(f, 36 + 2 * (uint32_t)n), fwrite("WAVEfmt ", 1, 8, f);
-    put32(f, 16), put16(f, 1), put16(f, 1), put32(f, WK_RATE), put32(f, WK_RATE * 2), put16(f, 2), put16(f, 16);
-    fwrite("data", 1, 4, f), put32(f, 2 * (uint32_t)n);
-    for (int i = 0; i < n; i++) put16(f, (uint16_t)(int16_t)(buf[i] * 32)); /* +-900 counts: +-28800 */
-    fclose(f);
-    printf("     wrote %s\n", wav);
+  if (wav) write_wav(wav, buf, n);
+}
+
+/* the heartbeat's sounds (Jeff, 2026-12-15): the sonar ping (no heartbeat for 6 min, every 15 s)
+   and the purr (HEARTBEAT OK) */
+static void test_ping_purr(const char *ping_wav, const char *purr_wav) {
+  int n = ring("P", buf, WK_RATE * 2), loud = 0, late = 0;
+  printf("     ping %.2f s\n", (double)n / WK_RATE);
+  check(n == 56 * 16 * 16, "a ping is 896 ms");
+  {
+    double f0 = peak_hz(buf + 16 * 16, 16 * 32), f1 = peak_hz(buf + 16 * 16 * 12, 16 * 32);
+    printf("     ping pitch %.0f Hz at 16 ms, %.0f Hz at 192 ms\n", f0, f1);
+    check(f0 > 1400 && f0 < 1600 && f1 > 1350 && f1 < f0, "the ping is a pure tone near 1.5 kHz, falling");
   }
+  for (int i = 0; i < 16 * 16 * 4; i++) loud = buf[i] > loud ? buf[i] : loud;
+  for (int i = 16 * 16 * 22; i < 16 * 16 * 30; i++) late = buf[i] > late ? buf[i] : late;
+  printf("     ping peak %d, echo peak %d\n", loud, late);
+  check(loud > WK_PEAK / 2 && late > loud / 10 && late < loud / 2, "an echo, softer, about 0.35 s on");
+  check(buf[n - 1] > -40 && buf[n - 1] < 40, "the ping fades out");
+  if (ping_wav) write_wav(ping_wav, buf, n);
+  n = ring("R", buf, WK_RATE * 2);
+  printf("     purr %.2f s\n", (double)n / WK_RATE);
+  check(n == 40 * 16 * 16, "a purr is 640 ms");
+  {
+    double f0 = peak_hz(buf + 16 * 16 * 4, 16 * 64);
+    printf("     purr pitch %.0f Hz\n", f0);
+    check(f0 > 250 && f0 < 420, "the purr is a low hum (about 330 Hz)");
+  }
+  check(buf[n - 1] > -40 && buf[n - 1] < 40, "the purr fades out");
+  if (purr_wav) write_wav(purr_wav, buf, n);
 }
 
 int main(int argc, char **argv) {
   test_pigmsg();
   test_wheek(argc > 1 ? argv[1] : 0);
+  test_ping_purr(argc > 2 ? argv[2] : 0, argc > 3 ? argv[3] : 0);
   printf("\n%s (%d failures)\n", fails ? "FAIL" : "PASS", fails);
   return fails != 0;
 }

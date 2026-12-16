@@ -18,11 +18,14 @@
  *   PIG ALERT TEMP=1.20 THRESH=2.00
  *
  * Only these four words are relayed: anything else that arrives over NUS stays off the air. The
- * Mini adds two of its own (Jeff, 2026-12-15: a heartbeat between the Mini and the P4):
+ * Mini adds three of its own (Jeff, 2026-12-15: a heartbeat between the Mini and the P4, and one
+ * on the air to the K6):
  *
  *   PIG LOST BT TEMP=21.50 U=F       nothing heard from the P4 for 2 minutes (TEMP, U: the last
  *                                    ones it sent, when it sent any); again every 15 minutes
  *   PIG LINK OK                      the P4 heard again after a LOST
+ *   PIG BEAT TEMP=21.50 U=F          the Mini's own heartbeat, every 5 minutes (TEMP, U: the P4's
+ *                                    last); the K6 takes any packet of ours as a heartbeat
  *
  * Lower case from the P4 is folded to upper case on the way (one form on the air).
  *
@@ -37,7 +40,7 @@
 #define PIG_TAG_LEN 4
 #define PIG_DATA_MAX 40         /* minilink.h ML_MAX */
 
-enum { PIG_NONE = 0, PIG_ALERT, PIG_FAULT, PIG_CLEAR, PIG_TEST, PIG_LOST, PIG_LINK, PIG_HB, PIG_KINDS };
+enum { PIG_NONE = 0, PIG_ALERT, PIG_FAULT, PIG_CLEAR, PIG_TEST, PIG_LOST, PIG_LINK, PIG_HB, PIG_BEAT, PIG_KINDS };
 
 /* the word that opens a line of each kind (index: PIG_*) */
 static inline const char *pig_word(int kind) {
@@ -49,6 +52,7 @@ static inline const char *pig_word(int kind) {
     case PIG_LOST: return "LOST";
     case PIG_LINK: return "LINK";
     case PIG_HB: return "HB";
+    case PIG_BEAT: return "BEAT";
     default: return "?";
   }
 }

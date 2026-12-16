@@ -65,6 +65,34 @@ heartbeat carried (`HB ... R=900`, 30 s to 20 min, pigalarm PR 11), or every 15 
 (`PIG_LOST_EVERY_MS`) until a heartbeat has carried one. The first
 line from the P4 after that sends `PIG LINK OK` once, ahead of that line's own over.
 
+## The heartbeat over the air (Jeff, 2026-12-15 evening)
+
+Jeff: "have a heartbeat go out to the K6 every five minutes. The K6 should listen for this
+heartbeat. If it isn't received within a six minute window, I'd like the K6 to make a
+"sonar-like" ping sound effect every fifteen seconds and display a "Radar" icon, with a single
+light flash. If there's still no heartbeat in twelve minutes, the K6 should alarm with,
+"HEARTBEAT?" This alarm should need to be disarmed just like any other." And: "HEARTBEAT OK
+should be accompanied by a short synthetic pig purring noise."
+
+- **Mini** (`pignus.c`, `PIG_BEAT_MS`, default 300000; 0 turns it off): sends
+  `PIG BEAT TEMP=21.50 U=F` (the P4's last TEMP and U, `TEMP=NA` before any) every 5 minutes,
+  the first 15 s after the module starts (`PIG_BEAT_FIRST_MS`), whether or not the P4 is linked.
+  It checks the whole path the alarms take: Mini, repeater, K6. A beat waits while another over
+  of the Mini's own is pending, and doesn't change the Mini screen's last alert.
+- **K6** (`pigrx.c`, on in the resident build `PIG_STAY=1`, or `-D PIG_WATCH=1`): any PigAlarm
+  packet counts as a heartbeat, not only BEAT. A BEAT on its own is silent: it only bumps the
+  RX count on the small line. After 6 minutes with nothing heard (`PIG_BEAT_PING_MS`), a radar
+  icon sits at the top right, the big letters say `NO BEAT` / `6 MIN`, and every 15 s
+  (`PIG_PING_EVERY_MS`) it plays a sonar ping (a falling 1.5 kHz tone with an echo) with one
+  100 ms flash of the flashlight. At 12 minutes (`PIG_BEAT_ALARM_MS`) it rings `HEARTBEAT?` as
+  a latched alarm, silenced with * then # like the others. Silencing it starts the 12-minute
+  clock again (pings again after 6 more minutes). The first packet heard after a loss clears
+  the icon, and a BEAT then shows `HEARTBEAT` / `OK` with a short purr (about 330 Hz, pulsing
+  at 31 Hz); any other kind shows and rings as usual.
+- Cable lines: `pig beat lost ms=...`, `pig ring PING`, `pig alarm NOBEAT`, `pig quiet NOBEAT`,
+  `pig beat ok`.
+- `host/pig_host.c` writes `ping.wav` and `purr.wav` next to `wheek.wav` as a preview.
+
 ## The K6's alarm
 
 Jeff, 2026-12-15: "The K6 should always wheek and blink (with the display backlight also
@@ -79,6 +107,8 @@ three seconds (provide directions at the bottom of the display)."
 | TEST | TEST / 70.7°F | RX, rings | `W_L` | silenced (`-D PIG_LATCH_TEST=0`: once) |
 | CLEAR | TEMP OK / 38.1°F | RX, rings | `C_C` | once |
 | LINK | BT LINK / OK | RX, rings | `C_C` | once |
+| NOBEAT (the K6's own) | HEARTBEAT? / 12 MIN | LAST ALERT (the last kind heard) | `P\|W_W` (`P` the sonar ping) | silenced |
+| BEAT after a loss | HEARTBEAT / OK | RX, rings | `R` (the purr) | once |
 
 An alarm repeats its ring, with 500 ms between rounds, until someone holds **\*** for 3 s and
 then **#** for 3 s. # has to come within 10 s of letting go of *, or the sequence starts over.

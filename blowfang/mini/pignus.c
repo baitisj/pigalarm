@@ -31,6 +31,11 @@
  * 30 s to 20 min), or PIG_LOST_EVERY_MS (15 minutes) until it has sent one.
  * The first line from the P4 after that sends "PIG LINK OK" once, ahead of that line's own over.
  *
+ * The heartbeat on the air (Jeff, 2026-12-15: "a heartbeat go out to the K6 every five minutes"):
+ * "PIG BEAT TEMP=21.50 U=F" (the P4's last TEMP and U, when it sent any) PIG_BEAT_FIRST_MS after
+ * the start and then every PIG_BEAT_MS (5 minutes; 0: none), whether or not the P4 is linked. The
+ * K6 (pigrx.c) pings when it has heard nothing of ours for 6 minutes and alarms at 12.
+ *
  * Back to the P4 over NUS TX (notifications), one line each:
  *   TX q=01 PIG ALERT TEMP=1.20 THRESH=2.00     an over begins (q: the packet's sequence number)
  *   TX OK q=01                                  it went out
@@ -39,7 +44,7 @@
  *   RX D q=05 K6 SAYS HI                        a link packet heard on 440.850 (data as text)
  *   ERR NOT RELAYED                             a line that is not a PigAlarm alert
  * And on the cable: "pig start", "pig tx q=01 r=0", "pig rx D q=05 n=0a", "pig hb", "pig lost ms=120001",
- * "pig link ok", "pig end tx=.. rx=.. lost=..".
+ * "pig link ok", "pig beat", "pig end tx=.. rx=.. lost=.. beat=..".
  *
  * Build (inside blowfang/radios/uv5rmini, with this file, nusimg.c, bt_nus.h and pigmsg.h copied
  * to mod/; pigalarm's blowfang/install.sh does it):
@@ -115,6 +120,12 @@
 #ifndef PIG_LOST_EVERY_MS
 #define PIG_LOST_EVERY_MS 900000u
 #endif
+#ifndef PIG_BEAT_MS
+#define PIG_BEAT_MS 300000u             /* the heartbeat on the air: every 5 minutes; 0: none */
+#endif
+#ifndef PIG_BEAT_FIRST_MS
+#define PIG_BEAT_FIRST_MS 15000u        /* the first one this long after the start */
+#endif
 
 static link_t pig_l;
 static PIG_TX_T pig_x;
@@ -124,6 +135,7 @@ static uint32_t pig_n_tx, pig_n_err, pig_n_rx, pig_n_skip, pig_show_t;
 /* the watchdog: when the P4 was last heard, whether it is lost, when the next LOST goes, an over
    of the Mini's own waiting (PIG_LOST or PIG_LINK), and the P4's last TEMP and U values */
 static uint32_t pig_heard_t, pig_lost_due, pig_n_lost, pig_every_ms = PIG_LOST_EVERY_MS;
+static uint32_t pig_beat_due, pig_n_beat;
 static int pig_lost, pig_own;
 static char pig_temp[8], pig_unit[2];
 static char pig_held[BT_NUS_LINE_MAX];  /* a P4 line held back behind the Mini's own over */
@@ -190,13 +202,22 @@ static void pig_watch(uint32_t now) {
   }
 }
 
-/* the Mini's own over's line: "LOST BT TEMP=21.50 U=F" or "LINK OK" */
+/* the heartbeat on the air: a BEAT over due now (only when no other own over waits) */
+static void pig_beat(uint32_t now) {
+  if (!PIG_BEAT_MS || pig_own || (int32_t)(now - pig_beat_due) < 0) return;
+  pig_own = PIG_BEAT;
+  pig_beat_due = now + PIG_BEAT_MS;
+  pig_n_beat++;
+  say_fast("pig beat");
+}
+
+/* the Mini's own over's line: "LOST BT TEMP=21.50 U=F", "BEAT TEMP=21.50 U=F" or "LINK OK" */
 static int pig_own_line(int kind, char *line) {
   char *p;
   if (kind == PIG_LINK) {
     p = mm_put(line, "LINK OK");
   } else {
-    p = mm_put(line, "LOST BT");
+    p = mm_put(line, kind == PIG_BEAT ? "BEAT" : "LOST BT");
     if (pig_temp[0]) p = mm_put(mm_put(p, " TEMP="), pig_temp);
     if (pig_unit[0]) p = mm_put(mm_put(p, " U="), pig_unit);
   }
@@ -255,6 +276,7 @@ int bt_app_start(const mm_api_t *api) {
   char t[48];
   link_arm(api, &pig_l);
   pig_heard_t = api->ms();                /* the watchdog runs from the start */
+  pig_beat_due = api->ms() + PIG_BEAT_FIRST_MS;
   char *p = mm_int(mm_put(t, "pig start " NUS_NAME " pa="), (int32_t)PIG_PA);
   p = mm_int(mm_put(p, " baud="), (int32_t)LINK_BAUD);
 #if PIG_AFSK
@@ -352,6 +374,7 @@ int bt_app_poll(uint32_t now) {
     }
   }
   pig_watch(now);
+  pig_beat(now);
   if (pig_own) {                        /* the Mini's own over goes first; the P4's line waits */
     if (n) {
       char *q = mm_put(pig_held, line);
@@ -362,7 +385,8 @@ int bt_app_poll(uint32_t now) {
     n = pig_pack(line, d);
   }
   if (n) {
-    pig_kind_last = pig_parse(d, n);
+    int k = pig_parse(d, n);
+    if (k != PIG_BEAT) pig_kind_last = k;     /* (the screen shows the last alert, not the beats) */
     pig_q = ++pig_seq;
 #if PIG_AFSK
 #if PIG_AFSK_SWEEP
@@ -419,6 +443,7 @@ void bt_app_end(void) {
   p = mm_int(mm_put(p, " err="), (int32_t)pig_n_err);
   p = mm_int(mm_put(p, " rx="), (int32_t)pig_n_rx);
   p = mm_int(mm_put(p, " skip="), (int32_t)pig_n_skip);
-  mm_int(mm_put(p, " lost="), (int32_t)pig_n_lost);
+  p = mm_int(mm_put(p, " lost="), (int32_t)pig_n_lost);
+  mm_int(mm_put(p, " beat="), (int32_t)pig_n_beat);
   A->say(t);
 }
