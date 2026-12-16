@@ -114,6 +114,7 @@ three seconds (provide directions at the bottom of the display)."
 | BEAT after a loss | HEARTBEAT / OK | RX, rings | `R` (the purr) | once |
 | BATT (LOW) | BATTERY / 9% | MIN 10%  12.85V | `L_W_W` | silenced |
 | BATT OK | BATTERY / OK 16% | MIN 10%  13.20V | `C_C` | once |
+| BATT by volts (`VMIN=`) | BATTERY / 11.60V (OK 12.60V) | VMIN 12.00V  95% | as BATT / BATT OK | as BATT / BATT OK |
 
 An alarm repeats its ring, with 500 ms between rounds, until someone holds **\*** for 3 s and
 then **#** for 3 s. # has to come within 10 s of letting go of *, or the sequence starts over.

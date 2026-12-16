@@ -227,6 +227,9 @@ K6_MODULE_NAME("PIGALARM");
 #ifndef PIG_RING_BATT
 #define PIG_RING_BATT "L_W_W"      /* BATT LOW: the repeater's battery at or under the P4's MIN */
 #endif
+#ifndef PIG_VOLTS
+#define PIG_VOLTS !PIG_ARM         /* BATT by VMIN=: the volts on screen (the armed AFSK build has no room) */
+#endif
 #define PIG_NOBEAT PIG_KINDS       /* the K6's own alarm: no heartbeat (not a packet's kind) */
 #define PIG_BATTOK (PIG_KINDS + 1) /* BATT OK (BATT is BATT LOW): rings once */
 
@@ -622,9 +625,9 @@ static void screen(pig_t *c) {
 /* what a packet (c->in, its kind) puts on the screen */
 static void show(pig_t *c, int kind) {
   const uint8_t *s = c->in + 4 + PIG_TAG_LEN;
-  int n = c->in[3] - PIG_TAG_LEN, has_t;
+  int n = c->in[3] - PIG_TAG_LEN, has_t, vmin;
   int32_t t = 0, th = 0;
-  char v[8], u = 'C', *p;
+  char v[8], w[8], u = 'C', *p;
   const char *b0, *b1 = "";
   if (pig_field(s, n, "U=", v, (int)sizeof v) == 1) u = v[0];
   has_t = pig_field(s, n, "TEMP=", v, (int)sizeof v) > 0 && pig_centi(v, &t);
@@ -637,16 +640,24 @@ static void show(pig_t *c, int kind) {
   else if (kind == PIG_LINK || kind == PIG_BEAT) b1 = "OK";
   *put(c->big[0], b0) = 0;
   p = c->big[1];
-  if (kind == PIG_BATT || kind == PIG_BATTOK) {   /* BATTERY / 9%, BATTERY / OK 16% */
+  /* the repeater battery: tripped by the charge (MIN=) or by the volts (VMIN=: the BMS's charge
+     can drift, so the P4 also watches the pack voltage) */
+  vmin = PIG_VOLTS && (kind == PIG_BATT || kind == PIG_BATTOK) && pig_field(s, n, "VMIN=", w, (int)sizeof w) > 0 &&
+         pig_field(s, n, "V=", v, (int)sizeof v) > 0;
+  if (kind == PIG_BATT || kind == PIG_BATTOK) {   /* BATTERY / 9%, OK 16%; by volts 11.60V, OK 13.20V */
     if (kind == PIG_BATTOK) p = put(p, "OK ");
-    p = c->batt[0] ? put(put(p, c->batt), "%") : put(p, "--");
+    if (vmin) p = put(put(p, v), "V");
+    else p = c->batt[0] ? put(put(p, c->batt), "%") : put(p, "--");
   } else if (*b1) p = put(p, b1);
   else if (has_t) p = pig_temp_text(p, t, u, '`');
   else p = put(p, "--");
   *p = 0;
   /* the small line: the limit, the last temperature, or the counts */
   p = c->small;
-  if (kind == PIG_BATT || kind == PIG_BATTOK) {   /* MIN 10%  12.85V */
+  if (vmin) {                       /* VMIN 12.00V  95% */
+    p = put(put(put(p, "VMIN "), w), "V");
+    if (c->batt[0]) p = put(put(put(p, "  "), c->batt), "%");
+  } else if (kind == PIG_BATT || kind == PIG_BATTOK) {   /* MIN 10%  12.85V */
     if (pig_field(s, n, "MIN=", v, 4) > 0) p = put(put(put(p, "MIN "), v), "%  ");
     if (pig_field(s, n, "V=", v, 7) > 0) p = put(put(p, v), "V");
   } else if (kind == PIG_BEAT && c->batt[0])
