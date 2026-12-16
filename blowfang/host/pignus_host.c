@@ -237,12 +237,12 @@ int main(void) {
   }
   check(bt_nus_connected(), "the P4 connects");
 #if PIG_BEAT_TEST
-  nus_write("HB TEMP=-3.50 U=F\n");
+  nus_write("HB TEMP=-3.50 U=F B=87\n");
   run_ms(14000);
   check(tx_on_calls == 0, "beat: nothing before PIG_BEAT_FIRST_MS");
   run_ms(10000);
-  check(tx_on_calls == 1 && n_pkts == 2 && opened_is(0, ML_DATA, 1, "PIG BEAT TEMP=-3.50 U=F"),
-        "beat: the first one 15 s in, with the P4's last TEMP and U");
+  check(tx_on_calls == 1 && n_pkts == 2 && opened_is(0, ML_DATA, 1, "PIG BEAT TEMP=-3.50 U=F B=87"),
+        "beat: the first one 15 s in, with the P4's last TEMP, U and battery");
   n_pkts = 0;
   for (int i = 0; i < 4; i++) {                              /* HB every minute: no LOST */
     run_ms(60000);
@@ -254,9 +254,14 @@ int main(void) {
   n_pkts = 0;
   run_ms(30000);                                            /* 315 s on the clock: the next is due at 316 s */
   check(tx_on_calls == 2, "beat: not before 5 minutes");
-  nus_write("HB TEMP=-3.00 U=F\n");
+  nus_write("HB TEMP=-3.00 U=F B=NA\n");
   run_ms(10000);
-  check(tx_on_calls == 3 && opened_is(0, ML_DATA, 3, "PIG BEAT TEMP=-3.00 U=F"), "beat: again 5 minutes on");
+  check(tx_on_calls == 3 && opened_is(0, ML_DATA, 3, "PIG BEAT TEMP=-3.00 U=F B=NA"),
+        "beat: again 5 minutes on, the battery's NA carried as sent");
+  n_pkts = 0;
+  nus_write("BATT LOW SOC=9 MIN=10 V=12.85\n");
+  run_ms(20000);
+  check(tx_on_calls == 4 && opened_is(0, ML_DATA, 4, "PIG BATT LOW SOC=9 MIN=10 V=12.85"), "beat: a BATT LOW is relayed");
   printf("\n%s (%d failures)\n", fails ? "FAIL" : "PASS", fails);
   return fails != 0;
 #endif

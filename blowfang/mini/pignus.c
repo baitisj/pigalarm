@@ -16,7 +16,7 @@
  * its end and none runs near 10 minutes. The packet's data is the alert in plain ASCII and
  * carries the call sign too (minilink.h bytes 46..50): nothing is encoded to obscure it.
  *
- * What it relays: pigmsg.h. "ALERT ...", "FAULT ...", "CLEAR ...", "TEST ..." lines go out as
+ * What it relays: pigmsg.h. "ALERT ...", "FAULT ...", "CLEAR ...", "TEST ...", "BATT ..." lines go out as
  * "PIG ALERT TEMP=1.20 THRESH=2.00" and so on; anything else is answered "ERR NOT RELAYED" and
  * stays off the air. Lines that come in while an over is going wait in nusimg.c's queue (8) and
  * go out one over each, in order.
@@ -32,7 +32,8 @@
  * The first line from the P4 after that sends "PIG LINK OK" once, ahead of that line's own over.
  *
  * The heartbeat on the air (Jeff, 2026-12-15: "a heartbeat go out to the K6 every five minutes"):
- * "PIG BEAT TEMP=21.50 U=F" (the P4's last TEMP and U, when it sent any) PIG_BEAT_FIRST_MS after
+ * "PIG BEAT TEMP=21.50 U=F B=87" (the P4's last TEMP, U and B, the repeater battery's charge, when
+ * it sent any; 2026-12-16) PIG_BEAT_FIRST_MS after
  * the start and then every PIG_BEAT_MS (5 minutes; 0: none), whether or not the P4 is linked. The
  * K6 (pigrx.c) pings when it has heard nothing of ours for 6 minutes and alarms at 12.
  *
@@ -137,7 +138,7 @@ static uint32_t pig_n_tx, pig_n_err, pig_n_rx, pig_n_skip, pig_show_t;
 static uint32_t pig_heard_t, pig_lost_due, pig_n_lost, pig_every_ms = PIG_LOST_EVERY_MS;
 static uint32_t pig_beat_due, pig_n_beat;
 static int pig_lost, pig_own;
-static char pig_temp[8], pig_unit[2];
+static char pig_temp[8], pig_unit[2], pig_batt[4];
 static char pig_held[BT_NUS_LINE_MAX];  /* a P4 line held back behind the Mini's own over */
 #if PIG_SELF
 #ifndef PIG_SELF_LONG
@@ -176,6 +177,10 @@ static void pig_p4_heard(const char *line, uint32_t now) {
     *p = 0;
   }
   if (pig_field((const uint8_t *)line, n, "U=", v, 2) == 1) pig_unit[0] = pig_upper(v[0]), pig_unit[1] = 0;
+  if (pig_field((const uint8_t *)line, n, "B=", v, (int)sizeof pig_batt) > 0) {
+    char *p = mm_put(pig_batt, v);     /* (cut at 3 characters: 0-100 or NA) */
+    *p = 0;
+  }
   if (pig_field((const uint8_t *)line, n, "R=", v, (int)sizeof v) > 0) {
     uint32_t r = 0;
     int k = 0;
@@ -211,7 +216,7 @@ static void pig_beat(uint32_t now) {
   say_fast("pig beat");
 }
 
-/* the Mini's own over's line: "LOST BT TEMP=21.50 U=F", "BEAT TEMP=21.50 U=F" or "LINK OK" */
+/* the Mini's own over's line: "LOST BT TEMP=21.50 U=F", "BEAT TEMP=21.50 U=F B=87" or "LINK OK" */
 static int pig_own_line(int kind, char *line) {
   char *p;
   if (kind == PIG_LINK) {
@@ -220,6 +225,7 @@ static int pig_own_line(int kind, char *line) {
     p = mm_put(line, kind == PIG_BEAT ? "BEAT" : "LOST BT");
     if (pig_temp[0]) p = mm_put(mm_put(p, " TEMP="), pig_temp);
     if (pig_unit[0]) p = mm_put(mm_put(p, " U="), pig_unit);
+    if (kind == PIG_BEAT && pig_batt[0]) p = mm_put(mm_put(p, " B="), pig_batt);
   }
   *p = 0;
   return (int)(p - line);

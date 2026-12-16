@@ -167,4 +167,59 @@ menu "PigAlarm Configuration"
                 Device name (or prefix) advertised by Blowfang on the UV-5R Mini. Also matches any device advertising the NUS 128-bit UUID.
     endmenu
 
+    menu "Repeater battery (BMS over BLE)"
+        config PIGALARM_BMS_ENABLE
+            bool "Read the repeater battery's state of charge from its BMS"
+            depends on PIGALARM_BLE_ENABLE
+            default y
+            help
+                Every PIGALARM_BMS_POLL_SEC the P4 connects to the battery's BMS (JBD protocol,
+                service FF00), reads its state of charge and disconnects, beside its link to the
+                Mini. The charge rides the heartbeat (B=) and a low charge sends BATT LOW.
+
+        config PIGALARM_BMS_NAME
+            string "Battery's advertised name"
+            depends on PIGALARM_BMS_ENABLE
+            default "BATT_29C3"
+            help
+                The name the battery advertises (the Eco-Worthy app shows it). Exact match.
+
+        config PIGALARM_BMS_ADDR
+            string "Battery's Bluetooth address (optional)"
+            depends on PIGALARM_BMS_ENABLE
+            default ""
+            help
+                AA:BB:CC:DD:EE:FF. When set, the P4 connects to it directly, without a scan.
+
+        config PIGALARM_BMS_ADDR_SHA256
+            string "SHA-256 of the battery's address (optional)"
+            depends on PIGALARM_BMS_ENABLE
+            default "13fc58671b3b85ebd6b85fadd5a0d6fbc9f21db139d7240fe653c36daa307e72"
+            help
+                sha256 of "AA:BB:CC:DD:EE:FF" (upper case): matches the battery by its address
+                without writing the address into this public repository. The default is the
+                repeater's battery, BATT_29C3.
+
+        config PIGALARM_BMS_POLL_SEC
+            int "Seconds between battery reads"
+            depends on PIGALARM_BMS_ENABLE
+            range 30 3600
+            default 120
+
+        config PIGALARM_BATT_LOW_PCT
+            int "Default low-battery alarm threshold (%)"
+            range 0 90
+            default 10
+            help
+                BATT LOW goes out when the state of charge is at or below this (0: no alarm).
+                Changed on the Settings screen and saved in NVS.
+
+        config PIGALARM_BATT_HYST_PCT
+            int "Low-battery clear hysteresis (%)"
+            range 1 20
+            default 5
+            help
+                BATT OK goes out once the charge is back above threshold + this.
+    endmenu
+
 endmenu

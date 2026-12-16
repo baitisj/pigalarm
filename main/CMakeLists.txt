@@ -7,7 +7,9 @@ idf_component_register(
         alert_manager.c
         wifi_manager.c
         ntfy_client.c
+        ble_bms.c
         ble_nus_client.c
+        bms_jbd.c
         ui_icons.c
         ui_main.c
     INCLUDE_DIRS "."
