@@ -1,14 +1,16 @@
 #pragma once
 
 /*
- * ble_bms: the repeater battery's BMS over Bluetooth LE (JBD protocol, main/bms_jbd.h). Every
+ * ble_bms: the repeater battery's BMS over Bluetooth LE (JBD protocol, main/bms_jbd.h, or
+ * Eco-Worthy's BMC one, main/bms_eco.h, whichever service the battery has). Every
  * CONFIG_PIGALARM_BMS_POLL_SEC the P4 connects to the battery as a second central link, beside
  * its link to the Mini, asks for the basic information, reads the state of charge and
  * disconnects at once, so the battery's one link is free for the phone app in between. It finds
  * the battery by its advertised name (CONFIG_PIGALARM_BMS_NAME) or its address
  * (CONFIG_PIGALARM_BMS_ADDR), from the scan that ble_nus_client.c runs for both.
  *
- * Read only: the JBD read request is the only thing written to the battery.
+ * Read only: the JBD read request, or the BMC handshake, battery and status read requests, are
+ * the only things written to the battery.
  */
 
 #include <stdbool.h>

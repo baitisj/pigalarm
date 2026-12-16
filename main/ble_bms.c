@@ -1,4 +1,5 @@
 #include "ble_bms.h"
+#include "bms_eco.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -56,21 +57,29 @@ void ble_bms_get_status(ble_bms_status_t *out)
 #define SESSION_MS 45000            /* a poll's whole time: scan (when needed), connect, read */
 #define FORGET_AFTER_FAILS 3        /* then look for the battery's address again */
 
+enum { PROTO_JBD, PROTO_ECO };
+
 static const struct {
     uint16_t svc, rx, tx;           /* (notify, write) */
-} JBD_UUIDS[] = {
-    {0xFF00, 0xFF01, 0xFF02},
-    {0xFF06, 0xFF07, 0xFF08},
+    int proto;
+} BMS_UUIDS[] = {                   /* the first one a battery has wins */
+    {0xFF00, 0xFF01, 0xFF02, PROTO_JBD},    /* JBD, most batteries (BATT_29C3) */
+    {0xFF06, 0xFF07, 0xFF08, PROTO_JBD},    /* the same frames on Eleksol's module */
+    {0x0001, 0x0003, 0x0002, PROTO_ECO},    /* Eco-Worthy's BMC board (the repeater's, ECO46B0) */
 };
+#define N_VARIANTS ((int)(sizeof BMS_UUIDS / sizeof BMS_UUIDS[0]))
 
 static struct ble_npl_callout s_poll_co, s_guard_co;
 static bool s_enabled, s_due, s_connecting, s_have_addr, s_cfg_addr_ok;
 static ble_addr_t s_addr, s_cfg_addr;
 static uint16_t s_conn = BLE_HS_CONN_HANDLE_NONE;
 static int s_variant;
+static uint16_t s_svc_start[N_VARIANTS], s_svc_ends[N_VARIANTS];
 static uint16_t s_svc_end, s_rx_val, s_tx_val, s_cccd;
-static bool s_tx_no_rsp;
+static bool s_tx_no_rsp, s_got;
 static bms_jbd_framer_t s_framer;
+static bms_eco_framer_t s_eco_framer;
+static bms_jbd_basic_t s_reading;  /* an Eco-Worthy read in progress (battery, then status) */
 
 /* the poll is over, good or not: hang up, tell the alarm, arm the next one */
 static void finish(bool ok, const char *why)
@@ -120,6 +129,10 @@ static void guard_cb(struct ble_npl_event *ev)
     if (s_connecting) {
         ble_gap_conn_cancel();              /* (its CONNECT event then comes with an error) */
         s_connecting = false;
+    }
+    if (s_got) {
+        finish(true, "");                   /* (the charge came; only the MOSFET status did not) */
+        return;
     }
     finish(false, s_have_addr ? "no answer in 45 s" : "not found in 45 s");
 }
@@ -233,16 +246,52 @@ static int on_write_req(uint16_t conn, const struct ble_gatt_error *error, struc
     return 0;
 }
 
-static void send_request(void)
+static void write_req(const uint8_t *req, size_t len)
 {
-    uint8_t req[BMS_JBD_REQ_LEN];
-    bms_jbd_request(BMS_JBD_CMD_BASIC, req);
-    bms_jbd_framer_reset(&s_framer);
-    int rc = s_tx_no_rsp ? ble_gattc_write_no_rsp_flat(s_conn, s_tx_val, req, sizeof req)
-                         : ble_gattc_write_flat(s_conn, s_tx_val, req, sizeof req, on_write_req, NULL);
+    int rc = s_tx_no_rsp ? ble_gattc_write_no_rsp_flat(s_conn, s_tx_val, req, (uint16_t)len)
+                         : ble_gattc_write_flat(s_conn, s_tx_val, req, (uint16_t)len, on_write_req, NULL);
     if (rc != 0) {
         finish(false, "request write failed");
     }
+}
+
+static void send_eco(uint8_t cmd)
+{
+    uint8_t req[BMS_ECO_REQ_LEN];
+    bms_eco_request(cmd, req);
+    write_req(req, sizeof req);
+}
+
+static void send_request(void)
+{
+    s_got = false;
+    if (BMS_UUIDS[s_variant].proto == PROTO_ECO) {
+        bms_eco_framer_reset(&s_eco_framer);
+        memset(&s_reading, 0, sizeof s_reading);
+        send_eco(BMS_ECO_CMD_HELLO);        /* the board's handshake first, as its app does */
+        return;
+    }
+    uint8_t req[BMS_JBD_REQ_LEN];
+    bms_jbd_request(BMS_JBD_CMD_BASIC, req);
+    bms_jbd_framer_reset(&s_framer);
+    write_req(req, sizeof req);
+}
+
+/* a good reading: keep it for the heartbeat and the alarm (count: a new read, not only its
+ * MOSFET status filled in) */
+static void commit(const bms_jbd_basic_t *b, bool count)
+{
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_status.basic = *b;
+    s_status.reads += count ? 1u : 0u;
+    s_status.fails = 0;
+    s_status.last_error[0] = '\0';
+    xSemaphoreGive(s_lock);
+    s_last_ok_us = esp_timer_get_time();
+    s_got = true;
+    ESP_LOGI(TAG, "Battery: %u%% %u.%02u V %ld mA, %lu/%lu cAh, prot 0x%04x, fets %u",
+             b->soc_pct, b->voltage_cv / 100, b->voltage_cv % 100, (long)b->current_ca * 10,
+             (unsigned long)b->remaining_cah, (unsigned long)b->full_cah, b->protection, b->fets);
 }
 
 static int on_cccd_written(uint16_t conn, const struct ble_gatt_error *error, struct ble_gatt_attr *attr, void *arg)
@@ -283,14 +332,29 @@ static int on_dsc(uint16_t conn, const struct ble_gatt_error *error, uint16_t ch
     return 0;
 }
 
+/* a 16-bit UUID, also when the battery declares it in its 128-bit form (the Bluetooth base UUID
+ * 0000xxxx-0000-1000-8000-00805f9b34fb, as Eco-Worthy's 0001 may be); 0 for any other */
+static uint16_t uuid16_of(const ble_uuid_any_t *u)
+{
+    static const uint8_t base[12] = {0xFB, 0x34, 0x9B, 0x5F, 0x80, 0x00, 0x00, 0x80, 0x00, 0x10, 0x00, 0x00};
+    if (u->u.type == BLE_UUID_TYPE_16) {
+        return u->u16.value;
+    }
+    if (u->u.type == BLE_UUID_TYPE_128 && memcmp(u->u128.value, base, sizeof base) == 0 &&
+        u->u128.value[14] == 0 && u->u128.value[15] == 0) {
+        return (uint16_t)(u->u128.value[12] | u->u128.value[13] << 8);
+    }
+    return 0;
+}
+
 static int on_chr(uint16_t conn, const struct ble_gatt_error *error, const struct ble_gatt_chr *chr, void *arg)
 {
     (void)arg;
     if (error->status == 0 && chr) {
-        uint16_t u = chr->uuid.u.type == BLE_UUID_TYPE_16 ? ble_uuid_u16(&chr->uuid.u) : 0;
-        if (u == JBD_UUIDS[s_variant].rx) {
+        uint16_t u = uuid16_of(&chr->uuid);
+        if (u == BMS_UUIDS[s_variant].rx) {
             s_rx_val = chr->val_handle;
-        } else if (u == JBD_UUIDS[s_variant].tx) {
+        } else if (u == BMS_UUIDS[s_variant].tx) {
             s_tx_val = chr->val_handle;
             s_tx_no_rsp = (chr->properties & BLE_GATT_CHR_PROP_WRITE_NO_RSP) != 0;
         }
@@ -301,7 +365,7 @@ static int on_chr(uint16_t conn, const struct ble_gatt_error *error, const struc
         return 0;
     }
     if (s_rx_val == 0 || s_tx_val == 0) {
-        finish(false, "no JBD characteristics");
+        finish(false, "no BMS characteristics");
         return 0;
     }
     s_cccd = 0;
@@ -311,36 +375,88 @@ static int on_chr(uint16_t conn, const struct ble_gatt_error *error, const struc
     return 0;
 }
 
-static int on_svc(uint16_t conn, const struct ble_gatt_error *error, const struct ble_gatt_svc *svc, void *arg);
-
-static void discover_variant(uint16_t conn)
-{
-    s_rx_val = s_tx_val = 0;
-    if (ble_gattc_disc_svc_by_uuid(conn, BLE_UUID16_DECLARE(JBD_UUIDS[s_variant].svc), on_svc, NULL) != 0) {
-        finish(false, "service discovery failed");
-    }
-}
-
+/* every service, then the first of BMS_UUIDS the battery has */
 static int on_svc(uint16_t conn, const struct ble_gatt_error *error, const struct ble_gatt_svc *svc, void *arg)
 {
     (void)arg;
     if (error->status == 0 && svc) {
-        s_svc_end = svc->end_handle;
-        if (ble_gattc_disc_all_chrs(conn, svc->start_handle, svc->end_handle, on_chr, NULL) != 0) {
-            finish(false, "characteristic discovery failed");
+        uint16_t u = uuid16_of(&svc->uuid);
+        for (int v = 0; v < N_VARIANTS; v++) {
+            if (u == BMS_UUIDS[v].svc && s_svc_start[v] == 0) {
+                s_svc_start[v] = svc->start_handle;
+                s_svc_ends[v] = svc->end_handle;
+            }
         }
         return 0;
     }
-    if (error->status == BLE_HS_EDONE && s_svc_end == 0) {
-        if (++s_variant < (int)(sizeof JBD_UUIDS / sizeof JBD_UUIDS[0])) {
-            discover_variant(conn);
-        } else {
-            finish(false, "no JBD service");
-        }
-    } else if (error->status != BLE_HS_EDONE) {
+    if (error->status != BLE_HS_EDONE) {
         finish(false, "service discovery failed");
+        return 0;
+    }
+    for (s_variant = 0; s_variant < N_VARIANTS && s_svc_start[s_variant] == 0; s_variant++) {
+    }
+    if (s_variant == N_VARIANTS) {
+        finish(false, "no JBD or Eco-Worthy service");
+        return 0;
+    }
+    s_svc_end = s_svc_ends[s_variant];
+    s_rx_val = s_tx_val = 0;
+    if (ble_gattc_disc_all_chrs(conn, s_svc_start[s_variant], s_svc_end, on_chr, NULL) != 0) {
+        finish(false, "characteristic discovery failed");
     }
     return 0;
+}
+
+static void discover(uint16_t conn)
+{
+    memset(s_svc_start, 0, sizeof s_svc_start);
+    memset(s_svc_ends, 0, sizeof s_svc_ends);
+    if (ble_gattc_disc_all_svcs(conn, on_svc, NULL) != 0) {
+        finish(false, "service discovery failed");
+    }
+}
+
+/* a bigger ATT MTU first, so an answer longer than 20 bytes comes whole (good or not, go on) */
+static int on_mtu(uint16_t conn, const struct ble_gatt_error *error, uint16_t mtu, void *arg)
+{
+    (void)arg;
+    if (error->status == 0) {
+        ESP_LOGD(TAG, "Battery MTU %u", mtu);
+    }
+    if (s_due && conn == s_conn) {
+        discover(conn);
+    }
+    return 0;
+}
+
+static void on_notify_eco(const uint8_t *data, size_t len)
+{
+    uint8_t frame[BMS_ECO_FRAME_MAX];
+    size_t n = bms_eco_framer_feed(&s_eco_framer, data, len, frame);
+    while (n > 0 && s_due) {
+        switch (bms_eco_cmd(frame)) {
+        case BMS_ECO_CMD_HELLO:
+            send_eco(BMS_ECO_CMD_BATTERY);
+            break;
+        case BMS_ECO_CMD_BATTERY:
+            if (bms_eco_parse_battery(frame, n, &s_reading)) {
+                s_reading.fets = 3;         /* (until the status answer says otherwise) */
+                commit(&s_reading, true);
+                send_eco(BMS_ECO_CMD_STATUS);
+            }
+            break;
+        case BMS_ECO_CMD_STATUS:
+            if (s_got && bms_eco_parse_status(frame, n, &s_reading)) {
+                commit(&s_reading, false);
+                finish(true, "");
+                return;
+            }
+            break;
+        default:
+            break;
+        }
+        n = bms_eco_framer_feed(&s_eco_framer, NULL, 0, frame);
+    }
 }
 
 static void on_notify(struct os_mbuf *om)
@@ -350,20 +466,15 @@ static void on_notify(struct os_mbuf *om)
     if (ble_hs_mbuf_to_flat(om, data, sizeof data, &len) != 0 && len == 0) {
         return;
     }
+    if (BMS_UUIDS[s_variant].proto == PROTO_ECO) {
+        on_notify_eco(data, len);
+        return;
+    }
     size_t n = bms_jbd_framer_feed(&s_framer, data, len, frame);
     while (n > 0) {
         bms_jbd_basic_t b;
         if (bms_jbd_parse_basic(frame, n, &b)) {
-            xSemaphoreTake(s_lock, portMAX_DELAY);
-            s_status.basic = b;
-            s_status.reads++;
-            s_status.fails = 0;
-            s_status.last_error[0] = '\0';
-            xSemaphoreGive(s_lock);
-            s_last_ok_us = esp_timer_get_time();
-            ESP_LOGI(TAG, "Battery: %u%% %u.%02u V %ld mA, %lu/%lu cAh, prot 0x%04x, fets %u",
-                     b.soc_pct, b.voltage_cv / 100, b.voltage_cv % 100, (long)b.current_ca * 10,
-                     (unsigned long)b.remaining_cah, (unsigned long)b.full_cah, b.protection, b.fets);
+            commit(&b, true);
             finish(true, "");
             return;
         }
@@ -388,7 +499,10 @@ static int bms_gap_cb(struct ble_gap_event *event, void *arg)
         }
         s_variant = 0;
         s_svc_end = 0;
-        discover_variant(s_conn);
+        s_got = false;
+        if (ble_gattc_exchange_mtu(s_conn, on_mtu, NULL) != 0) {
+            discover(s_conn);
+        }
         break;
 
     case BLE_GAP_EVENT_NOTIFY_RX:
