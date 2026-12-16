@@ -116,6 +116,18 @@ int main(void)
               "cell undervoltage, discharge MOSFET off");
     }
 
+    {
+        /* the 150 Ah pack's cells answer (aiobmsble): 3.281 3.291 3.284 3.280 V, 20 empty slots */
+        uint8_t c[64];
+        uint16_t mv[8];
+        size_t cn = unhex("aa2230d10cdb0cd40cd00c00000000000000000000000000000000000000000000000000000000000000000000000000000000d203", c);
+        bms_eco_framer_reset(&f);
+        got = bms_eco_framer_feed(&f, c, cn, frame);
+        check(got == cn && bms_eco_parse_cells(frame, got, mv, 8) == 4 && mv[0] == 3281 && mv[1] == 3291 &&
+                  mv[2] == 3284 && mv[3] == 3280,
+              "cells answer: 4 cells, 3.281 to 3.291 V");
+    }
+
     raw[10] ^= 1;
     bms_eco_framer_reset(&f);
     check(bms_eco_framer_feed(&f, raw, n, frame) == 0, "a bad checksum is dropped");
