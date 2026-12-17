@@ -5,6 +5,7 @@
 #include "ble_bms.h"
 #include "trend_log.h"
 #include "ui_time_axis.h"
+#include "ui_discover.h"
 
 #define COL_BG          lv_color_hex(0x0F172A)
 #define COL_CARD        lv_color_hex(0x1E293B)
@@ -146,7 +147,8 @@ void ui_battery_create(lv_obj_t *scr, int32_t h)
 
     lv_obj_t *title = label(s_page, &lv_font_montserrat_28, COL_TEXT, LV_ALIGN_TOP_LEFT, 24, 24);
     lv_label_set_text(title, "REPEATER BATTERY");
-    s_lbl_kind = label(s_page, &lv_font_montserrat_18, COL_MUTED, LV_ALIGN_TOP_RIGHT, -24, 32);
+    s_lbl_kind = label(s_page, &lv_font_montserrat_18, COL_MUTED, LV_ALIGN_TOP_LEFT, 24, 60);
+    lv_obj_align(ui_discover_add_button(s_page, 170, 60), LV_ALIGN_TOP_RIGHT, -24, 14);
 
     /* the charge */
     s_card_hero = card(s_page, 24, 88, 672, 280);

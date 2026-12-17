@@ -12,6 +12,7 @@
 #include "net_time.h"
 #include "trend_log.h"
 #include "ui_battery.h"
+#include "ui_discover.h"
 #include "ui_icons.h"
 #include "ui_kbd.h"
 #include "ui_network.h"
@@ -197,6 +198,7 @@ static void settings_close(void)
     ui_network_close();
     ui_time_close();
     ui_kbd_close();
+    ui_discover_show(false);
 }
 
 lv_obj_t *ui_main_nav_button(lv_obj_t *row, const char *symbol, const char *text, lv_event_cb_t cb)
@@ -649,6 +651,7 @@ static void ui_refresh(lv_timer_t *timer)
         ui_battery_icon_set(s_icon_batt, snap.batt_soc, snap.batt_low);
     }
     ui_battery_refresh(&cfg, &snap);
+    ui_discover_refresh();
 
     /* Temperature hero card state styling */
     if (snap.state == ALERT_STATE_LOW_TEMP) {
@@ -947,6 +950,7 @@ static void settings_create(lv_obj_t *scr)
     lv_obj_set_style_text_color(sub_bt, COL_MUTED, 0);
     lv_obj_align(sub_bt, LV_ALIGN_TOP_LEFT, 0, 66);
     s_btnm_batt = create_choice(card_bt, BATT_MAP, 170, on_batt_choice);
+    lv_obj_align(ui_discover_add_button(card_bt, 150, 56), LV_ALIGN_TOP_RIGHT, 0, -10);
 
     lv_obj_t *card_bv = create_card(s_settings, 24, 1510, 672, 300);
     create_card_title(card_bv, "REPEATER BATTERY ALARM: VOLTAGE");
@@ -1195,6 +1199,7 @@ void ui_main_init(void)
     settings_create(scr);
     ui_network_create(scr);
     ui_time_create(scr);
+    ui_discover_create(scr);
 
     /* The screen saver's black layer, above everything, catching the waking tap */
     s_saver_layer = lv_obj_create(lv_layer_top());
