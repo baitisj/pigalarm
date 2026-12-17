@@ -11,9 +11,11 @@ idf_component_register(
         ntfy_msg.c
         ble_bms.c
         ble_nus_client.c
+        bms_disc.c
         bms_eco.c
         bms_jbd.c
         ui_battery.c
+        ui_discover.c
         ui_icons.c
         ui_main.c
         ui_ntfy.c

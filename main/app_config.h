@@ -24,6 +24,10 @@ typedef struct {
     uint8_t batt_low_pct;       /* Repeater battery alarm at or below this charge, 0..90 % (0: off) */
     uint16_t batt_low_cv;       /* ... or at or below this pack voltage, 1/100 V, 0 or 900..1400 (0: off) */
     uint32_t boot_count;        /* Boots since NVS was last erased (shows settings persist) */
+    bool bms_picked;            /* a repeater battery was picked on the FIND BATTERIES screen: */
+    uint8_t bms_addr[6];        /* ... its address (NimBLE order: [0] is the last byte) */
+    uint8_t bms_addr_type;      /* ... public (0) or random (1) */
+    char bms_label[20];         /* ... and its name for people ("BATT_46B0") */
 } pigalarm_settings_t;
 
 #define PIGALARM_BRIGHTNESS_MIN_PCT 10
@@ -76,6 +80,13 @@ esp_err_t app_config_set_batt_low_pct(uint8_t percent);
  * and persist to NVS.
  */
 esp_err_t app_config_set_batt_low_cv(uint16_t cv);
+
+/**
+ * Watch this repeater battery from now on (picked on the FIND BATTERIES screen) instead of the one
+ * the build names (CONFIG_PIGALARM_BMS_NAME / _ADDR / _ADDR_SHA256), and persist it to NVS.
+ * addr NULL forgets the pick (back to the build's battery).
+ */
+esp_err_t app_config_set_bms(const uint8_t addr[6], uint8_t addr_type, const char *label);
 
 #define PIGALARM_BATT_LOW_MIN_CV 900
 #define PIGALARM_BATT_LOW_MAX_CV 1400
