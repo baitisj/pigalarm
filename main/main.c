@@ -15,6 +15,7 @@
 #include "sdkconfig.h"
 #include "trend_log.h"
 #include "ui_main.h"
+#include "lv_mem_psram.h"
 #include "wifi_manager.h"
 
 static const char *TAG = "pigalarm";
@@ -80,6 +81,13 @@ void app_main(void)
     bsp_display_lock(-1);
     ui_main_init();
     bsp_display_unlock();
+    {
+        lv_mem_psram_report_t m;
+        lv_mem_psram_report(&m);
+        ESP_LOGI(TAG, "heap after UI: internal free=%u largest=%u, psram free=%u, lvgl=%s",
+                 (unsigned)m.internal_free, (unsigned)m.internal_largest, (unsigned)m.psram_free,
+                 m.lvgl_in_psram ? "psram" : "malloc");
+    }
 
     /* 4. Bring up Wi-Fi 6 (ESP-Hosted over ESP32-C6) and BLE NUS client */
     /* (a Wi-Fi that won't start is shown on its page, not a reboot: the radio alarm needs none) */
