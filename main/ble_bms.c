@@ -90,6 +90,7 @@ bool ble_bms_discovering(void)
 #define PROBE_MS 20000              /* a finder's read: connect, read the charge, hang up */
 #define RETRY_FAST_S 30u            /* a failed poll: the next one this soon ... */
 #define RETRY_FAST_FAILS 3u         /* ... for the first failures in a row */
+#define CONNECT_STUCK_US 15000000LL /* a connect asked for 10 s: past 15 s, cancel it and go on */
 #define FORGET_AFTER_FAILS 3        /* then look for the battery's address again */
 
 enum { PROTO_JBD, PROTO_ECO };
@@ -112,6 +113,7 @@ static ble_addr_t s_addr, s_cfg_addr;
 enum { SESS_NONE, SESS_POLL, SESS_PROBE };
 static int s_sess = SESS_NONE;
 static ble_addr_t s_probe_addr;
+static int64_t s_connect_us;        /* when the pending connect began */
 
 /* a battery picked on the screen, waiting for the host task (under s_lock) */
 static bool s_use_pending;
@@ -202,9 +204,29 @@ static void end_session(bool ok, const char *why)
     }
 }
 
+/*
+ * A connect that never reported back (bench 12-17: a "link dropped" came while a connect was
+ * pending, and its CONNECT event never did): s_connecting stayed set and every later poll
+ * waited out its 45 s with no try. Past 15 s, cancel it if NimBLE still has it, and go on.
+ */
+static void connect_check(void)
+{
+    if (!s_connecting || esp_timer_get_time() - s_connect_us < CONNECT_STUCK_US) {
+        return;
+    }
+    bool active = ble_gap_conn_active();
+    ESP_LOGW(TAG, "A battery connect got no answer in 15 s (%s); going on",
+             active ? "cancelling it" : "NimBLE had already dropped it");
+    if (active) {
+        ble_gap_conn_cancel();              /* (its CONNECT event, an error, then changes nothing) */
+    }
+    s_connecting = false;
+}
+
 static void probe_guard_cb(struct ble_npl_event *ev)
 {
     (void)ev;
+    connect_check();
     if (s_sess != SESS_PROBE) {
         return;
     }
@@ -218,6 +240,7 @@ static void probe_guard_cb(struct ble_npl_event *ev)
 static void poll_cb(struct ble_npl_event *ev)
 {
     (void)ev;
+    connect_check();
     s_due = true;
     ble_npl_callout_reset(&s_guard_co, ble_npl_time_ms_to_ticks32(SESSION_MS));
     ESP_LOGI(TAG, "Battery poll: %s", s_have_addr ? "connecting" : "scanning for it");
@@ -230,6 +253,7 @@ static void poll_cb(struct ble_npl_event *ev)
 static void guard_cb(struct ble_npl_event *ev)
 {
     (void)ev;
+    connect_check();
     if (s_connecting && s_sess == SESS_POLL) {
         ble_gap_conn_cancel();              /* (its CONNECT event then comes with an error) */
         s_connecting = false;
@@ -542,6 +566,7 @@ bool ble_bms_busy(void)
 
 bool ble_bms_wants_connect(void)
 {
+    connect_check();
     if (s_connecting || s_conn != BLE_HS_CONN_HANDLE_NONE || s_sess != SESS_NONE) {
         return false;
     }
@@ -864,6 +889,7 @@ static int bms_gap_cb(struct ble_gap_event *event, void *arg)
     case BLE_GAP_EVENT_CONNECT:
         s_connecting = false;
         if (event->connect.status != 0) {
+            ESP_LOGI(TAG, "Battery connect failed (status %d)", event->connect.status);
             end_session(false, "connect failed");
             break;
         }
@@ -887,7 +913,17 @@ static int bms_gap_cb(struct ble_gap_event *event, void *arg)
         break;
 
     case BLE_GAP_EVENT_DISCONNECT:
+        if (event->disconnect.conn.conn_handle != s_conn) {
+            /* not the link of this read (an older one's late news, or one we never saw
+             * come up): it must not end the read, or the connect still pending */
+            ESP_LOGW(TAG, "A battery link we weren't using went down (reason %d)", event->disconnect.reason);
+            ble_central_resume();
+            break;
+        }
         s_conn = BLE_HS_CONN_HANDLE_NONE;
+        if (s_sess != SESS_NONE) {
+            ESP_LOGI(TAG, "Battery link dropped (reason %d)", event->disconnect.reason);
+        }
         end_session(false, "link dropped"); /* (nothing when the read had finished) */
         ble_central_resume();
         break;
@@ -919,6 +955,7 @@ int ble_bms_connect(uint8_t own_addr_type)
         return -1;
     }
     s_connecting = true;
+    s_connect_us = esp_timer_get_time();
     int rc = ble_gap_connect(own_addr_type, to, 10000, NULL, bms_gap_cb, NULL);
     if (rc != 0) {
         s_connecting = false;
