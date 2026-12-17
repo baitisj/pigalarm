@@ -1,4 +1,5 @@
 #include "ble_bms.h"
+#include "app_config.h"
 #include "bms_eco.h"
 
 #include <stdio.h>
@@ -19,6 +20,15 @@ static int64_t s_last_ok_us = 0;
 static ble_bms_cb_t s_cb = NULL;
 static uint16_t s_trend[BLE_BMS_TREND_MAX];
 static size_t s_trend_head, s_trend_n;     /* (the next slot to write; how many are kept) */
+
+/* the battery finder: wanted by the screen (any task), applied in the host task */
+static volatile bool s_disc_want, s_disc_all;
+static bms_disc_table_t s_disc;            /* (under s_lock) */
+
+static uint32_t now_ms(void)
+{
+    return (uint32_t)(esp_timer_get_time() / 1000);
+}
 
 size_t ble_bms_get_trend(uint16_t *cv, size_t max)
 {
@@ -61,6 +71,11 @@ void ble_bms_get_status(ble_bms_status_t *out)
     }
 }
 
+bool ble_bms_discovering(void)
+{
+    return s_disc_want;
+}
+
 #if CONFIG_PIGALARM_BLE_ENABLE && CONFIG_BT_NIMBLE_ENABLED
 
 #include "ble_nus_client.h"
@@ -72,6 +87,7 @@ void ble_bms_get_status(ble_bms_status_t *out)
 #if CONFIG_PIGALARM_BMS_ENABLE
 
 #define SESSION_MS 45000            /* a poll's whole time: scan (when needed), connect, read */
+#define PROBE_MS 20000              /* a finder's read: connect, read the charge, hang up */
 #define FORGET_AFTER_FAILS 3        /* then look for the battery's address again */
 
 enum { PROTO_JBD, PROTO_ECO };
@@ -86,9 +102,19 @@ static const struct {
 };
 #define N_VARIANTS ((int)(sizeof BMS_UUIDS / sizeof BMS_UUIDS[0]))
 
-static struct ble_npl_callout s_poll_co, s_guard_co;
-static bool s_enabled, s_due, s_connecting, s_have_addr, s_cfg_addr_ok;
+static struct ble_npl_callout s_poll_co, s_guard_co, s_probe_co, s_apply_co;
+static bool s_inited, s_enabled, s_due, s_connecting, s_have_addr, s_cfg_addr_ok, s_disc_on;
 static ble_addr_t s_addr, s_cfg_addr;
+
+/* what the link to a battery is for: the watched battery's poll, or the finder's read of one */
+enum { SESS_NONE, SESS_POLL, SESS_PROBE };
+static int s_sess = SESS_NONE;
+static ble_addr_t s_probe_addr;
+
+/* a battery picked on the screen, waiting for the host task (under s_lock) */
+static bool s_use_pending;
+static ble_addr_t s_use_addr;
+static char s_use_label[20];
 static uint16_t s_conn = BLE_HS_CONN_HANDLE_NONE;
 static int s_variant;
 static uint16_t s_svc_start[N_VARIANTS], s_svc_ends[N_VARIANTS];
@@ -106,6 +132,10 @@ static void finish(bool ok, const char *why)
     }
     s_due = false;
     ble_npl_callout_stop(&s_guard_co);
+    bool own_link = s_sess == SESS_POLL;
+    if (own_link) {
+        s_sess = SESS_NONE;
+    }
     if (!ok) {
         xSemaphoreTake(s_lock, portMAX_DELAY);
         s_status.fails++;
@@ -116,7 +146,7 @@ static void finish(bool ok, const char *why)
         xSemaphoreGive(s_lock);
         ESP_LOGW(TAG, "Battery poll failed: %s", why);
     }
-    if (s_conn != BLE_HS_CONN_HANDLE_NONE) {
+    if (own_link && s_conn != BLE_HS_CONN_HANDLE_NONE) {
         ble_gap_terminate(s_conn, BLE_ERR_REM_USER_CONN_TERM);
     }
     ble_npl_callout_reset(&s_poll_co, ble_npl_time_ms_to_ticks32(CONFIG_PIGALARM_BMS_POLL_SEC * 1000u));
@@ -126,6 +156,55 @@ static void finish(bool ok, const char *why)
         s_cb(&st);
     }
     ble_central_resume();
+}
+
+/* the finder's read of a battery is over: note it in the list, hang up */
+static void probe_done(bool ok, const char *why)
+{
+    if (s_sess != SESS_PROBE) {
+        return;
+    }
+    s_sess = SESS_NONE;
+    ble_npl_callout_stop(&s_probe_co);
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    int i = bms_disc_find(&s_disc, s_probe_addr.val);
+    if (i >= 0) {
+        bms_disc_entry_t *e = &s_disc.e[i];
+        e->read = ok ? BMS_DISC_READ_OK : BMS_DISC_READ_FAILED;
+        e->read_ms = now_ms();
+        snprintf(e->err, sizeof e->err, "%s", ok ? "" : why);
+    }
+    xSemaphoreGive(s_lock);
+    if (!ok) {
+        ESP_LOGI(TAG, "Finder: read failed: %s", why);
+    }
+    if (s_conn != BLE_HS_CONN_HANDLE_NONE) {
+        ble_gap_terminate(s_conn, BLE_ERR_REM_USER_CONN_TERM);
+    }
+    ble_central_resume();
+}
+
+/* whatever the link is for is over */
+static void end_session(bool ok, const char *why)
+{
+    if (s_sess == SESS_PROBE) {
+        probe_done(ok, why);
+    } else if (s_sess == SESS_POLL) {
+        finish(ok, why);
+    }
+}
+
+static void probe_guard_cb(struct ble_npl_event *ev)
+{
+    (void)ev;
+    if (s_sess != SESS_PROBE) {
+        return;
+    }
+    if (s_connecting) {
+        ble_gap_conn_cancel();
+        s_connecting = false;
+    }
+    probe_done(false, s_got ? "no answer" : "no answer in 20 s");
 }
 
 static void poll_cb(struct ble_npl_event *ev)
@@ -143,11 +222,11 @@ static void poll_cb(struct ble_npl_event *ev)
 static void guard_cb(struct ble_npl_event *ev)
 {
     (void)ev;
-    if (s_connecting) {
+    if (s_connecting && s_sess == SESS_POLL) {
         ble_gap_conn_cancel();              /* (its CONNECT event then comes with an error) */
         s_connecting = false;
     }
-    if (s_got) {
+    if (s_got && s_sess == SESS_POLL) {
         finish(true, "");                   /* (the charge came; only the status or cells did not) */
         return;
     }
@@ -167,35 +246,147 @@ static bool parse_addr(const char *s, ble_addr_t *out)
     return true;
 }
 
+static void apply_cb(struct ble_npl_event *ev);
+
 void ble_bms_start(void)
 {
     if (!s_lock) {
         s_lock = xSemaphoreCreateMutex();
     }
-    s_cfg_addr_ok = parse_addr(CONFIG_PIGALARM_BMS_ADDR, &s_cfg_addr);
+    if (!s_inited) {
+        ble_npl_callout_init(&s_poll_co, nimble_port_get_dflt_eventq(), poll_cb, NULL);
+        ble_npl_callout_init(&s_guard_co, nimble_port_get_dflt_eventq(), guard_cb, NULL);
+        ble_npl_callout_init(&s_probe_co, nimble_port_get_dflt_eventq(), probe_guard_cb, NULL);
+        ble_npl_callout_init(&s_apply_co, nimble_port_get_dflt_eventq(), apply_cb, NULL);
+        s_inited = true;
+    }
+    pigalarm_settings_t cfg;
+    app_config_get(&cfg);
+    const char *label = CONFIG_PIGALARM_BMS_LABEL;
+    if (cfg.bms_picked) {                   /* picked on the FIND BATTERIES screen */
+        s_cfg_addr.type = cfg.bms_addr_type;
+        memcpy(s_cfg_addr.val, cfg.bms_addr, 6);
+        s_cfg_addr_ok = true;
+        label = cfg.bms_label;
+    } else {
+        s_cfg_addr_ok = parse_addr(CONFIG_PIGALARM_BMS_ADDR, &s_cfg_addr);
+    }
     s_enabled = s_cfg_addr_ok || CONFIG_PIGALARM_BMS_NAME[0] != '\0' ||
                 strlen(CONFIG_PIGALARM_BMS_ADDR_SHA256) == 64;
     xSemaphoreTake(s_lock, portMAX_DELAY);
     s_status.enabled = s_enabled;
-    snprintf(s_status.label, sizeof s_status.label, "%s", CONFIG_PIGALARM_BMS_LABEL);
+    snprintf(s_status.label, sizeof s_status.label, "%s", label);
     xSemaphoreGive(s_lock);
+    ble_npl_callout_reset(&s_apply_co, 0);  /* (a finder or a pick from before the sync) */
     if (!s_enabled) {
-        ESP_LOGI(TAG, "No battery configured (CONFIG_PIGALARM_BMS_NAME / _ADDR)");
+        ESP_LOGI(TAG, "No battery configured (CONFIG_PIGALARM_BMS_NAME / _ADDR, or pick one on the screen)");
         return;
-    }
-    static bool inited;
-    if (!inited) {
-        ble_npl_callout_init(&s_poll_co, nimble_port_get_dflt_eventq(), poll_cb, NULL);
-        ble_npl_callout_init(&s_guard_co, nimble_port_get_dflt_eventq(), guard_cb, NULL);
-        inited = true;
     }
     if (s_cfg_addr_ok) {
         s_addr = s_cfg_addr;
         s_have_addr = true;
     }
-    ESP_LOGI(TAG, "Battery '%s'%s: first poll in 20 s, then every %d s", CONFIG_PIGALARM_BMS_NAME,
-             s_cfg_addr_ok ? " (address set)" : "", CONFIG_PIGALARM_BMS_POLL_SEC);
+    ESP_LOGI(TAG, "Battery '%s'%s: first poll in 20 s, then every %d s",
+             cfg.bms_picked ? label : CONFIG_PIGALARM_BMS_NAME,
+             cfg.bms_picked ? " (picked on the screen)" : s_cfg_addr_ok ? " (address set)" : "",
+             CONFIG_PIGALARM_BMS_POLL_SEC);
     ble_npl_callout_reset(&s_poll_co, ble_npl_time_ms_to_ticks32(20000));
+}
+
+/* ---- the battery finder ---- */
+
+void ble_bms_discover(bool on, bool all_devices)
+{
+    s_disc_all = all_devices;
+    s_disc_want = on;
+    if (s_inited) {
+        ble_npl_callout_reset(&s_apply_co, 0);
+    }
+}
+
+void ble_bms_use(const uint8_t addr[6], uint8_t addr_type, const char *label)
+{
+    app_config_set_bms(addr, addr_type, label);
+    if (!s_lock) {
+        return;                             /* (ble_bms_start reads it from the settings) */
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_use_pending = true;
+    s_use_addr.type = addr_type;
+    memcpy(s_use_addr.val, addr, 6);
+    snprintf(s_use_label, sizeof s_use_label, "%s", label ? label : "");
+    xSemaphoreGive(s_lock);
+    if (s_inited) {
+        ble_npl_callout_reset(&s_apply_co, 0);
+    }
+}
+
+size_t ble_bms_discover_get(bms_disc_entry_t *out, size_t max, uint32_t *now, int *watched)
+{
+    *now = now_ms();
+    *watched = -1;
+    if (!s_lock) {
+        return 0;
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    size_t n = s_disc.n < max ? s_disc.n : max;
+    memcpy(out, s_disc.e, n * sizeof out[0]);
+    const ble_addr_t *w = s_have_addr ? &s_addr : s_cfg_addr_ok ? &s_cfg_addr : NULL;
+    if (w) {
+        int i = bms_disc_find(&s_disc, w->val);
+        *watched = i >= 0 && (size_t)i < n ? i : -1;
+    }
+    xSemaphoreGive(s_lock);
+    return n;
+}
+
+/* host task: the finder turned on or off, a battery picked */
+static void apply_cb(struct ble_npl_event *ev)
+{
+    (void)ev;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    bool use = s_use_pending;
+    s_use_pending = false;
+    ble_addr_t addr = s_use_addr;
+    char label[sizeof s_use_label];
+    memcpy(label, s_use_label, sizeof label);
+    xSemaphoreGive(s_lock);
+
+    if (use) {
+        if (s_due) {
+            finish(false, "switching battery");
+        }
+        s_cfg_addr = addr;
+        s_cfg_addr_ok = true;
+        s_addr = addr;
+        s_have_addr = true;
+        s_enabled = true;
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        memset(&s_status, 0, sizeof s_status);  /* a new battery: its readings start over */
+        s_status.enabled = true;
+        s_status.age_s = UINT32_MAX;
+        snprintf(s_status.label, sizeof s_status.label, "%s", label);
+        s_trend_head = s_trend_n = 0;
+        xSemaphoreGive(s_lock);
+        s_last_ok_us = 0;
+        ESP_LOGI(TAG, "Watching %s from now on (picked on the screen); first poll in 2 s", label);
+        ble_npl_callout_reset(&s_poll_co, ble_npl_time_ms_to_ticks32(2000));
+    }
+
+    bool want = s_disc_want;
+    if (want != s_disc_on) {
+        s_disc_on = want;
+        if (want) {
+            xSemaphoreTake(s_lock, portMAX_DELAY);
+            bms_disc_clear(&s_disc);
+            xSemaphoreGive(s_lock);
+        }
+        ESP_LOGI(TAG, "Finder %s", want ? "on: scanning for batteries" : "off");
+        if (ble_gap_disc_active()) {
+            ble_gap_disc_cancel();          /* (the scan's duplicate filter changes) */
+        }
+    }
+    ble_central_resume();
 }
 
 /* the address as "A5:C2:37:..." hashed, against CONFIG_PIGALARM_BMS_ADDR_SHA256 (the address
@@ -219,8 +410,32 @@ static bool addr_hash_matches(const ble_addr_t *a)
     return strcmp(hex, want) == 0;
 }
 
+/* the finder: note an advertisement that looks like a battery (or any named device) */
+static void disc_note(const struct ble_gap_disc_desc *disc, const struct ble_hs_adv_fields *fields)
+{
+    uint16_t u16[8];
+    size_t nu = 0;
+    for (int i = 0; i < fields->num_uuids16 && nu < 8; i++) {
+        u16[nu++] = fields->uuids16[i].value;
+    }
+    bms_disc_guess_t g = bms_disc_guess(fields->name, fields->name ? fields->name_len : 0, u16, nu);
+    bool watched = (s_have_addr && memcmp(disc->addr.val, s_addr.val, 6) == 0) ||
+                   (s_cfg_addr_ok && memcmp(disc->addr.val, s_cfg_addr.val, 6) == 0);
+    bool connectable = disc->event_type == BLE_HCI_ADV_RPT_EVTYPE_ADV_IND ||
+                       disc->event_type == BLE_HCI_ADV_RPT_EVTYPE_DIR_IND;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    uint32_t now = now_ms();
+    bms_disc_expire(&s_disc, now);
+    bms_disc_heard(&s_disc, disc->addr.val, disc->addr.type, fields->name, fields->name ? fields->name_len : 0,
+                   disc->rssi, connectable, g, watched, s_disc_all, now);
+    xSemaphoreGive(s_lock);
+}
+
 void ble_bms_on_adv(const struct ble_gap_disc_desc *disc, const struct ble_hs_adv_fields *fields)
 {
+    if (s_disc_on) {
+        disc_note(disc, fields);
+    }
     if (!s_enabled || s_have_addr) {
         return;                             /* (the address, once known, is kept until polls fail) */
     }
@@ -245,12 +460,40 @@ void ble_bms_on_adv(const struct ble_gap_disc_desc *disc, const struct ble_hs_ad
 
 bool ble_bms_wants_scan(void)
 {
+    if (s_disc_on && !s_connecting) {
+        return true;                        /* (the finder listens all the time it is open) */
+    }
     return s_enabled && s_due && !s_have_addr && !s_connecting && s_conn == BLE_HS_CONN_HANDLE_NONE;
+}
+
+static bool poll_ready(void)
+{
+    return s_enabled && s_due && s_have_addr;
+}
+
+/* the finder's next battery to read, into s_probe_addr */
+static bool probe_ready(void)
+{
+    if (!s_disc_on) {
+        return false;
+    }
+    const uint8_t *skip = s_have_addr ? s_addr.val : s_cfg_addr_ok ? s_cfg_addr.val : NULL;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    int i = bms_disc_next_read(&s_disc, now_ms(), skip);
+    if (i >= 0) {
+        s_probe_addr.type = s_disc.e[i].addr_type;
+        memcpy(s_probe_addr.val, s_disc.e[i].addr, 6);
+    }
+    xSemaphoreGive(s_lock);
+    return i >= 0;
 }
 
 bool ble_bms_wants_connect(void)
 {
-    return s_enabled && s_due && s_have_addr && !s_connecting && s_conn == BLE_HS_CONN_HANDLE_NONE;
+    if (s_connecting || s_conn != BLE_HS_CONN_HANDLE_NONE || s_sess != SESS_NONE) {
+        return false;
+    }
+    return poll_ready() || probe_ready();
 }
 
 static int on_write_req(uint16_t conn, const struct ble_gatt_error *error, struct ble_gatt_attr *attr, void *arg)
@@ -259,7 +502,7 @@ static int on_write_req(uint16_t conn, const struct ble_gatt_error *error, struc
     (void)attr;
     (void)arg;
     if (error->status != 0) {
-        finish(false, "request write failed");
+        end_session(false, "request write failed");
     }
     return 0;
 }
@@ -269,7 +512,7 @@ static void write_req(const uint8_t *req, size_t len)
     int rc = s_tx_no_rsp ? ble_gattc_write_no_rsp_flat(s_conn, s_tx_val, req, (uint16_t)len)
                          : ble_gattc_write_flat(s_conn, s_tx_val, req, (uint16_t)len, on_write_req, NULL);
     if (rc != 0) {
-        finish(false, "request write failed");
+        end_session(false, "request write failed");
     }
 }
 
@@ -293,6 +536,20 @@ static void send_request(void)
     bms_jbd_request(BMS_JBD_CMD_BASIC, req);
     bms_jbd_framer_reset(&s_framer);
     write_req(req, sizeof req);
+}
+
+/* the finder's read of a battery: its charge into the list, then hang up */
+static void probe_commit(const bms_jbd_basic_t *b)
+{
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    int i = bms_disc_find(&s_disc, s_probe_addr.val);
+    if (i >= 0) {
+        s_disc.e[i].soc_pct = b->soc_pct;
+        s_disc.e[i].voltage_cv = b->voltage_cv;
+    }
+    xSemaphoreGive(s_lock);
+    ESP_LOGI(TAG, "Finder: a battery at %u%% %u.%02u V", b->soc_pct, b->voltage_cv / 100, b->voltage_cv % 100);
+    probe_done(true, "");
 }
 
 /* a good reading: keep it for the heartbeat and the alarm (count: a new read, not only its
@@ -331,7 +588,7 @@ static int on_cccd_written(uint16_t conn, const struct ble_gatt_error *error, st
     (void)attr;
     (void)arg;
     if (error->status != 0) {
-        finish(false, "notify enable failed");
+        end_session(false, "notify enable failed");
         return 0;
     }
     send_request();
@@ -350,7 +607,7 @@ static int on_dsc(uint16_t conn, const struct ble_gatt_error *error, uint16_t ch
         return 0;
     }
     if (error->status != BLE_HS_EDONE) {
-        finish(false, "descriptor discovery failed");
+        end_session(false, "descriptor discovery failed");
         return 0;
     }
     if (s_cccd == 0) {
@@ -358,7 +615,7 @@ static int on_dsc(uint16_t conn, const struct ble_gatt_error *error, uint16_t ch
     }
     static const uint8_t on[2] = {0x01, 0x00};
     if (ble_gattc_write_flat(conn, s_cccd, on, sizeof on, on_cccd_written, NULL) != 0) {
-        finish(false, "notify enable failed");
+        end_session(false, "notify enable failed");
     }
     return 0;
 }
@@ -392,16 +649,16 @@ static int on_chr(uint16_t conn, const struct ble_gatt_error *error, const struc
         return 0;
     }
     if (error->status != BLE_HS_EDONE) {
-        finish(false, "characteristic discovery failed");
+        end_session(false, "characteristic discovery failed");
         return 0;
     }
     if (s_rx_val == 0 || s_tx_val == 0) {
-        finish(false, "no BMS characteristics");
+        end_session(false, "no BMS characteristics");
         return 0;
     }
     s_cccd = 0;
     if (ble_gattc_disc_all_dscs(conn, s_rx_val, s_svc_end, on_dsc, NULL) != 0) {
-        finish(false, "descriptor discovery failed");
+        end_session(false, "descriptor discovery failed");
     }
     return 0;
 }
@@ -421,23 +678,30 @@ static int on_svc(uint16_t conn, const struct ble_gatt_error *error, const struc
         return 0;
     }
     if (error->status != BLE_HS_EDONE) {
-        finish(false, "service discovery failed");
+        end_session(false, "service discovery failed");
         return 0;
     }
     for (s_variant = 0; s_variant < N_VARIANTS && s_svc_start[s_variant] == 0; s_variant++) {
     }
     if (s_variant == N_VARIANTS) {
-        finish(false, "no JBD or Eco-Worthy service");
+        end_session(false, "no JBD or Eco-Worthy service");
         return 0;
     }
     s_svc_end = s_svc_ends[s_variant];
     s_rx_val = s_tx_val = 0;
+    const char *kind = BMS_UUIDS[s_variant].proto == PROTO_ECO ? "Eco-Worthy BMC" : "JBD";
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    snprintf(s_status.kind, sizeof s_status.kind, "%s",
-             BMS_UUIDS[s_variant].proto == PROTO_ECO ? "Eco-Worthy BMC" : "JBD");
+    if (s_sess == SESS_PROBE) {
+        int i = bms_disc_find(&s_disc, s_probe_addr.val);
+        if (i >= 0) {
+            snprintf(s_disc.e[i].kind, sizeof s_disc.e[i].kind, "%s", kind);
+        }
+    } else {
+        snprintf(s_status.kind, sizeof s_status.kind, "%s", kind);
+    }
     xSemaphoreGive(s_lock);
     if (ble_gattc_disc_all_chrs(conn, s_svc_start[s_variant], s_svc_end, on_chr, NULL) != 0) {
-        finish(false, "characteristic discovery failed");
+        end_session(false, "characteristic discovery failed");
     }
     return 0;
 }
@@ -447,7 +711,7 @@ static void discover(uint16_t conn)
     memset(s_svc_start, 0, sizeof s_svc_start);
     memset(s_svc_ends, 0, sizeof s_svc_ends);
     if (ble_gattc_disc_all_svcs(conn, on_svc, NULL) != 0) {
-        finish(false, "service discovery failed");
+        end_session(false, "service discovery failed");
     }
 }
 
@@ -458,7 +722,7 @@ static int on_mtu(uint16_t conn, const struct ble_gatt_error *error, uint16_t mt
     if (error->status == 0) {
         ESP_LOGD(TAG, "Battery MTU %u", mtu);
     }
-    if (s_due && conn == s_conn) {
+    if (s_sess != SESS_NONE && conn == s_conn) {
         discover(conn);
     }
     return 0;
@@ -468,13 +732,17 @@ static void on_notify_eco(const uint8_t *data, size_t len)
 {
     uint8_t frame[BMS_ECO_FRAME_MAX];
     size_t n = bms_eco_framer_feed(&s_eco_framer, data, len, frame);
-    while (n > 0 && s_due) {
+    while (n > 0 && s_sess != SESS_NONE) {
         switch (bms_eco_cmd(frame)) {
         case BMS_ECO_CMD_HELLO:
             send_eco(BMS_ECO_CMD_BATTERY);
             break;
         case BMS_ECO_CMD_BATTERY:
             if (bms_eco_parse_battery(frame, n, &s_reading)) {
+                if (s_sess == SESS_PROBE) {
+                    probe_commit(&s_reading);
+                    return;
+                }
                 s_reading.fets = 3;         /* (until the status answer says otherwise) */
                 commit(&s_reading, true);
                 send_eco(BMS_ECO_CMD_STATUS);
@@ -491,7 +759,7 @@ static void on_notify_eco(const uint8_t *data, size_t len)
             size_t nc = bms_eco_parse_cells(frame, n, mv, BLE_BMS_CELLS_MAX);
             if (s_got && nc > 0) {
                 keep_cells(mv, nc);
-                finish(true, "");
+                end_session(true, "");
                 return;
             }
             break;
@@ -515,18 +783,22 @@ static void on_notify(struct os_mbuf *om)
         return;
     }
     size_t n = bms_jbd_framer_feed(&s_framer, data, len, frame);
-    while (n > 0 && s_due) {
+    while (n > 0 && s_sess != SESS_NONE) {
         bms_jbd_basic_t b;
         uint16_t mv[BLE_BMS_CELLS_MAX];
         size_t nc;
         if (!s_got && bms_jbd_parse_basic(frame, n, &b)) {
+            if (s_sess == SESS_PROBE) {
+                probe_commit(&b);
+                return;
+            }
             commit(&b, true);
             uint8_t req[BMS_JBD_REQ_LEN];
             bms_jbd_request(BMS_JBD_CMD_CELLS, req);
             write_req(req, sizeof req);     /* then the cell voltages */
         } else if (s_got && (nc = bms_jbd_parse_cells(frame, n, mv, BLE_BMS_CELLS_MAX)) > 0) {
             keep_cells(mv, nc);
-            finish(true, "");
+            end_session(true, "");
             return;
         }
         n = bms_jbd_framer_feed(&s_framer, NULL, 0, frame);
@@ -540,11 +812,11 @@ static int bms_gap_cb(struct ble_gap_event *event, void *arg)
     case BLE_GAP_EVENT_CONNECT:
         s_connecting = false;
         if (event->connect.status != 0) {
-            finish(false, "connect failed");
+            end_session(false, "connect failed");
             break;
         }
         s_conn = event->connect.conn_handle;
-        if (!s_due) {                       /* (the guard ran out while connecting) */
+        if (s_sess == SESS_NONE) {          /* (the guard ran out while connecting) */
             ble_gap_terminate(s_conn, BLE_ERR_REM_USER_CONN_TERM);
             break;
         }
@@ -564,7 +836,7 @@ static int bms_gap_cb(struct ble_gap_event *event, void *arg)
 
     case BLE_GAP_EVENT_DISCONNECT:
         s_conn = BLE_HS_CONN_HANDLE_NONE;
-        finish(false, "link dropped");      /* (nothing when the poll had finished) */
+        end_session(false, "link dropped"); /* (nothing when the read had finished) */
         ble_central_resume();
         break;
 
@@ -576,13 +848,31 @@ static int bms_gap_cb(struct ble_gap_event *event, void *arg)
 
 int ble_bms_connect(uint8_t own_addr_type)
 {
+    const ble_addr_t *to;
+    if (poll_ready()) {                     /* the watched battery's poll comes first */
+        s_sess = SESS_POLL;
+        to = &s_addr;
+    } else if (probe_ready()) {
+        s_sess = SESS_PROBE;
+        to = &s_probe_addr;
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        int i = bms_disc_find(&s_disc, s_probe_addr.val);
+        if (i >= 0) {
+            s_disc.e[i].read = BMS_DISC_READ_BUSY;
+            s_disc.e[i].read_ms = now_ms();
+        }
+        xSemaphoreGive(s_lock);
+        ble_npl_callout_reset(&s_probe_co, ble_npl_time_ms_to_ticks32(PROBE_MS));
+    } else {
+        return -1;
+    }
     s_connecting = true;
-    int rc = ble_gap_connect(own_addr_type, &s_addr, 10000, NULL, bms_gap_cb, NULL);
+    int rc = ble_gap_connect(own_addr_type, to, 10000, NULL, bms_gap_cb, NULL);
     if (rc != 0) {
         s_connecting = false;
         char why[32];
         snprintf(why, sizeof why, "connect rc=%d", rc);
-        finish(false, why);
+        end_session(false, why);
     }
     return rc;
 }
@@ -591,6 +881,26 @@ int ble_bms_connect(uint8_t own_addr_type)
 
 void ble_bms_start(void)
 {
+}
+
+void ble_bms_discover(bool on, bool all_devices)
+{
+    s_disc_want = on;                       /* (nothing listens) */
+    s_disc_all = all_devices;
+}
+
+void ble_bms_use(const uint8_t addr[6], uint8_t addr_type, const char *label)
+{
+    app_config_set_bms(addr, addr_type, label);
+}
+
+size_t ble_bms_discover_get(bms_disc_entry_t *out, size_t max, uint32_t *now, int *watched)
+{
+    (void)out;
+    (void)max;
+    *now = now_ms();
+    *watched = -1;
+    return s_disc.n;                        /* (always 0) */
 }
 
 void ble_bms_on_adv(const struct ble_gap_disc_desc *disc, const struct ble_hs_adv_fields *fields)
@@ -616,4 +926,27 @@ int ble_bms_connect(uint8_t own_addr_type)
 }
 
 #endif
+
+#else /* no Bluetooth: the finder finds nothing, a pick is only saved */
+
+void ble_bms_discover(bool on, bool all_devices)
+{
+    s_disc_want = on;                       /* (nothing listens) */
+    s_disc_all = all_devices;
+}
+
+void ble_bms_use(const uint8_t addr[6], uint8_t addr_type, const char *label)
+{
+    app_config_set_bms(addr, addr_type, label);
+}
+
+size_t ble_bms_discover_get(bms_disc_entry_t *out, size_t max, uint32_t *now, int *watched)
+{
+    (void)out;
+    (void)max;
+    *now = now_ms();
+    *watched = -1;
+    return s_disc.n;                        /* (always 0) */
+}
+
 #endif

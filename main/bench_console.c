@@ -16,6 +16,10 @@
      pig state            send the current state once over Bluetooth (ALERT, FAULT, or CLEAR with
                           the last reading, and BATT LOW while the battery is low), for a receiver
                           that missed a CLEAR
+     pig find on|off      the battery finder (as the FIND BATTERIES screen runs it), on or off
+     pig find             what the finder has heard: each device's label (BATT_ and the address's
+                          last two bytes, not the whole address: bench logs get published), name,
+                          signal and charge
    Anything else is answered with "bench_console: unknown". Only the console UART: never over the
    air or Bluetooth. */
 #include "bench_console.h"
@@ -73,10 +77,35 @@ static void show(void)
     screen_mirror_log_status();
 }
 
+static void find_list(void)
+{
+    static bms_disc_entry_t e[BMS_DISC_MAX];
+    uint32_t now;
+    int watched;
+    size_t n = ble_bms_discover_get(e, BMS_DISC_MAX, &now, &watched);
+    ESP_LOGI(TAG, "finder: %s, %u heard", ble_bms_discovering() ? "on" : "off", (unsigned)n);
+    for (size_t i = 0; i < n; i++) {
+        char label[20];
+        bms_disc_label(e[i].addr, label, sizeof label);
+        ESP_LOGI(TAG, "finder: %s%s '%s' %s %d dBm %lu s ago, read %s %u%% %u.%02u V%s%s", label,
+                 (int)i == watched ? " (watched)" : "", e[i].name,
+                 e[i].guess == BMS_DISC_JBD ? "JBD" : e[i].guess == BMS_DISC_ECO ? "ECO" : "other", e[i].rssi,
+                 (unsigned long)((now - e[i].seen_ms) / 1000u),
+                 e[i].read == BMS_DISC_READ_OK ? "ok" : e[i].read == BMS_DISC_READ_BUSY ? "busy" :
+                 e[i].read == BMS_DISC_READ_FAILED ? "failed" : "none",
+                 e[i].soc_pct, e[i].voltage_cv / 100u, e[i].voltage_cv % 100u, e[i].err[0] ? ": " : "", e[i].err);
+    }
+}
+
 static void handle(const char *ln)
 {
     if (strcmp(ln, "pig show") == 0) {
         show();
+    } else if (strcmp(ln, "pig find") == 0) {
+        find_list();
+    } else if (strcmp(ln, "pig find on") == 0 || strcmp(ln, "pig find off") == 0) {
+        ble_bms_discover(ln[10] == 'n', false);
+        ESP_LOGI(TAG, "%s", ln);
     } else if (strcmp(ln, "pig mirror") == 0 || strncmp(ln, "pig mirror ", 11) == 0) {
         screen_mirror_console(ln + 10);
     } else if (strcmp(ln, "pig state") == 0) {
@@ -155,7 +184,7 @@ void bench_console_start(void)
         return;
     }
     xTaskCreate(console_task, "bench_con", 3072, NULL, 2, NULL);
-    ESP_LOGI(TAG, "bench console on UART%d: pig show, pig thresh C, pig batt PCT, pig battv V, pig mirror, pig state", CON_UART);
+    ESP_LOGI(TAG, "bench console on UART%d: pig show, pig thresh C, pig batt PCT, pig battv V, pig state, pig find, pig mirror", CON_UART);
 }
 #else
 void bench_console_start(void)
