@@ -17,8 +17,8 @@ extern "C" {
 /* Build the screen (hidden) over scr. */
 void ui_ntfy_create(lv_obj_t *scr);
 
-/* The button that opens it, placed in parent (e.g. a card or a row on the Settings screen). */
-lv_obj_t *ui_ntfy_add_button(lv_obj_t *parent);
+/* The button that opens it, in the Settings screen's row of page buttons. */
+lv_obj_t *ui_ntfy_add_button(lv_obj_t *row);
 
 void ui_ntfy_show(bool show);
 bool ui_ntfy_shown(void);

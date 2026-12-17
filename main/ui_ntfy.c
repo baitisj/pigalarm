@@ -4,6 +4,7 @@
 #include <string.h>
 #include "app_config.h"
 #include "ntfy_client.h"
+#include "ui_main.h"
 
 #define COL_BG          lv_color_hex(0x0F172A)
 #define COL_CARD        lv_color_hex(0x1E293B)
@@ -431,11 +432,9 @@ void ui_ntfy_create(lv_obj_t *scr)
     s_timer = lv_timer_create(on_timer, 1000, NULL);
 }
 
-lv_obj_t *ui_ntfy_add_button(lv_obj_t *parent)
+lv_obj_t *ui_ntfy_add_button(lv_obj_t *row)
 {
-    lv_obj_t *b = button(parent, LV_SYMBOL_BELL "  PHONE ALERTS", COL_BTN, on_open, NULL);
-    lv_obj_set_size(b, 300, 80);
-    return b;
+    return ui_main_nav_button(row, LV_SYMBOL_BELL, "Phone alerts", on_open);
 }
 
 void ui_ntfy_show(bool show)

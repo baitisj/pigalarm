@@ -9,10 +9,16 @@
 #include "bsp/display.h"
 #include "esp_log.h"
 #include "lvgl.h"
+#include "net_time.h"
+#include "trend_log.h"
 #include "ui_battery.h"
 #include "ui_discover.h"
 #include "ui_icons.h"
+#include "ui_kbd.h"
+#include "ui_network.h"
 #include "ui_ntfy.h"
+#include "ui_time.h"
+#include "ui_time_axis.h"
 #include "wifi_manager.h"
 
 /* Palette */
@@ -43,6 +49,27 @@ static lv_obj_t *s_chart = NULL;
 static lv_chart_series_t *s_ser_temp = NULL;
 static lv_chart_series_t *s_ser_thresh = NULL;
 static lv_obj_t *s_lbl_chart_range = NULL;
+static lv_obj_t *s_lbl_chart_hdr = NULL;
+static ui_time_axis_t *s_temp_axis = NULL;
+static lv_obj_t *s_lbl_clock = NULL;        /* the date and time, between the buttons */
+
+/* the temperature chart's spans (tap the chart for the next): minutes a point, points */
+static const uint16_t TEMP_SPAN_PER_MIN[] = {
+    10,
+    5,
+    1,
+};
+static const uint16_t TEMP_SPAN_PTS[] = {
+    144,
+    72,
+    60,
+};
+static const char *TEMP_SPAN_NAME[] = {
+    "24 H",
+    "6 H",
+    "1 H",
+};
+static size_t s_temp_span = 0;
 
 static lv_obj_t *s_lbl_thresh = NULL;
 static lv_obj_t *s_lbl_thresh_sub = NULL;
@@ -170,7 +197,30 @@ static void settings_close(void)
         lv_obj_add_flag(s_settings, LV_OBJ_FLAG_HIDDEN);
     }
     ui_ntfy_show(false);
+    ui_network_close();
+    ui_time_close();
+    ui_kbd_close();
     ui_discover_show(false);
+}
+
+lv_obj_t *ui_main_nav_button(lv_obj_t *row, const char *symbol, const char *text, lv_event_cb_t cb)
+{
+    lv_obj_t *b = lv_button_create(row);
+    lv_obj_set_size(b, 213, 88);
+    lv_obj_set_style_bg_color(b, COL_CARD, 0);
+    lv_obj_set_style_border_color(b, COL_CARD_BORDER, 0);
+    lv_obj_set_style_border_width(b, 2, 0);
+    lv_obj_set_style_radius(b, 18, 0);
+    lv_obj_set_style_shadow_width(b, 0, 0);
+    lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *l = lv_label_create(b);
+    char buf[48];
+    snprintf(buf, sizeof buf, "%s%s%s", symbol ? symbol : "", symbol ? "  " : "", text);
+    lv_label_set_text(l, buf);
+    lv_obj_set_style_text_font(l, &lv_font_montserrat_22, 0);
+    lv_obj_set_style_text_color(l, COL_TEXT, 0);
+    lv_obj_center(l);
+    return b;
 }
 
 static void saver_wake(const char *why)
@@ -519,6 +569,33 @@ static void on_toggle_unit(lv_event_t *e)
     ui_refresh(NULL);
 }
 
+static void temp_span_label(void)
+{
+    lv_label_set_text_fmt(s_lbl_chart_hdr, "TEMPERATURE, LAST %s  (tap: %s)", TEMP_SPAN_NAME[s_temp_span],
+                          TEMP_SPAN_NAME[(s_temp_span + 1) % (sizeof(TEMP_SPAN_PTS) / sizeof(TEMP_SPAN_PTS[0]))]);
+}
+
+/* a tap on the temperature chart: the next span (24 h, 6 h, 1 h) */
+static void on_temp_span(lv_event_t *e)
+{
+    (void)e;
+    s_temp_span = (s_temp_span + 1) % (sizeof(TEMP_SPAN_PTS) / sizeof(TEMP_SPAN_PTS[0]));
+    temp_span_label();
+    ui_refresh(NULL);
+}
+
+static void on_clock(lv_event_t *e)
+{
+    (void)e;
+    ui_time_open();
+}
+
+static void on_badge_wifi(lv_event_t *e)
+{
+    (void)e;
+    ui_network_open();
+}
+
 static void ui_refresh(lv_timer_t *timer)
 {
     (void)timer;
@@ -541,7 +618,19 @@ static void ui_refresh(lv_timer_t *timer)
     const float clear_c = decic_to_c(cfg.threshold_decic + cfg.hysteresis_decic);
 
     /* Status bar badges */
-    set_badge_status(s_badge_wifi, wifi_manager_is_connected(), COL_ALARM);
+    set_badge_status(s_badge_wifi, wifi_manager_is_connected(), wifi_manager_is_enabled() ? COL_ALARM : COL_BTN_DARK);
+    if (s_lbl_clock) {
+        char clock[16], date[32];
+        net_time_format_clock(clock, sizeof clock);
+        net_time_format_date(date, sizeof date);
+        if (date[0]) {
+            lv_label_set_text_fmt(s_lbl_clock, "%s   %s", date, clock);
+            lv_obj_set_style_text_color(s_lbl_clock, COL_TEXT, 0);
+        } else {
+            lv_label_set_text(s_lbl_clock, "Clock not set: tap to set up");
+            lv_obj_set_style_text_color(s_lbl_clock, COL_MUTED, 0);
+        }
+    }
     set_badge_status(s_badge_ble, ble_nus_client_is_ready(), COL_BTN_DARK);
     set_badge_status(s_badge_bme, snap.last_reading.valid, COL_ALARM);
     {
@@ -657,16 +746,42 @@ static void ui_refresh(lv_timer_t *timer)
         lv_label_set_text(s_lbl_unit, "°C");
     }
 
-    /* Update trend chart (values scaled by 10 for 0.1 degree precision) */
-    static float trend_c[PIGALARM_TREND_CAPACITY];
-    size_t count = alert_manager_get_trend(trend_c, PIGALARM_TREND_CAPACITY);
+    /* Update trend chart: one-minute averages (trend_log.h) in points of per minutes, newest at
+     * the right, values scaled by 10 for 0.1 degree precision */
+    static int16_t mins[1440];
+    const size_t per = TEMP_SPAN_PER_MIN[s_temp_span];
+    const size_t pts = TEMP_SPAN_PTS[s_temp_span];
+    size_t n = trend_log_get(TREND_TEMP, mins, pts * per, NULL, NULL);
+    static int32_t pt_v[144];
+    bool any = false;
+    for (size_t p = 0; p < pts; p++) {
+        size_t from_end = (pts - 1 - p) * per;
+        pt_v[p] = LV_CHART_POINT_NONE;
+        if (from_end >= n) {
+            continue;
+        }
+        size_t e = n - from_end, b = e > per ? e - per : 0;
+        int32_t sum = 0, cnt = 0;
+        for (size_t i = b; i < e; i++) {
+            if (mins[i] != TREND_LOG_NONE) {
+                sum += mins[i];
+                cnt++;
+            }
+        }
+        if (cnt) {
+            pt_v[p] = (int32_t)lroundf(display_temp((float)sum / (float)cnt / 100.0f, mode) * 10.0f);
+            any = true;
+        }
+    }
 
     float disp_thresh = display_temp(thresh_c, mode);
     float min_v = disp_thresh - 3.0f;
     float max_v = disp_thresh + 8.0f;
-
-    for (size_t i = 0; i < count; i++) {
-        float v = display_temp(trend_c[i], mode);
+    for (size_t p = 0; p < pts && any; p++) {
+        if (pt_v[p] == LV_CHART_POINT_NONE) {
+            continue;
+        }
+        float v = (float)pt_v[p] / 10.0f;
         if (v - 1.5f < min_v) {
             min_v = v - 1.5f;
         }
@@ -681,20 +796,16 @@ static void ui_refresh(lv_timer_t *timer)
         y_max = y_min + 10;
     }
 
+    lv_chart_set_point_count(s_chart, (uint32_t)pts);
     lv_chart_set_axis_range(s_chart, LV_CHART_AXIS_PRIMARY_Y, y_min, y_max);
 
     int32_t thresh_pt = (int32_t)lroundf(disp_thresh * 10.0f);
-    for (size_t i = 0; i < PIGALARM_TREND_CAPACITY; i++) {
-        lv_chart_set_value_by_id(s_chart, s_ser_thresh, i, thresh_pt);
-        if (i < PIGALARM_TREND_CAPACITY - count) {
-            lv_chart_set_value_by_id(s_chart, s_ser_temp, i, LV_CHART_POINT_NONE);
-        } else {
-            size_t idx = i - (PIGALARM_TREND_CAPACITY - count);
-            int32_t pt = (int32_t)lroundf(display_temp(trend_c[idx], mode) * 10.0f);
-            lv_chart_set_value_by_id(s_chart, s_ser_temp, i, pt);
-        }
+    for (size_t i = 0; i < pts; i++) {
+        lv_chart_set_value_by_id(s_chart, s_ser_thresh, (uint32_t)i, thresh_pt);
+        lv_chart_set_value_by_id(s_chart, s_ser_temp, (uint32_t)i, pt_v[i]);
     }
     lv_chart_refresh(s_chart);
+    ui_time_axis_update(s_temp_axis, (uint32_t)((pts - 1) * per * 60));
 
     snprintf(buf, sizeof(buf), "%.0f..%.0f %s", min_v, max_v, u);
     lv_label_set_text(s_lbl_chart_range, buf);
@@ -743,14 +854,21 @@ static void settings_create(lv_obj_t *scr)
     lv_obj_add_flag(s_settings, LV_OBJ_FLAG_CLICKABLE);    /* taps don't fall through */
     lv_obj_set_scroll_dir(s_settings, LV_DIR_VER);          /* (taller than the screen: swipe up) */
     lv_obj_add_flag(s_settings, LV_OBJ_FLAG_HIDDEN);
+    /* the cards stack top to bottom in the order they are made (their own x, y are not used) */
+    lv_obj_set_flex_flow(s_settings, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(s_settings, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_row(s_settings, 20, 0);
+    lv_obj_set_style_pad_bottom(s_settings, 40, 0);
 
     lv_obj_t *title = lv_label_create(s_settings);
     lv_label_set_text(title, LV_SYMBOL_SETTINGS "  SETTINGS");
     lv_obj_set_style_text_color(title, COL_TEXT, 0);
     lv_obj_set_style_text_font(title, &lv_font_montserrat_28, 0);
+    lv_obj_add_flag(title, LV_OBJ_FLAG_IGNORE_LAYOUT);
     lv_obj_set_pos(title, 24, 36);
 
     lv_obj_t *btn_done = lv_button_create(s_settings);
+    lv_obj_add_flag(btn_done, LV_OBJ_FLAG_IGNORE_LAYOUT);
     lv_obj_set_size(btn_done, 180, 72);
     lv_obj_align(btn_done, LV_ALIGN_TOP_RIGHT, -24, 20);
     lv_obj_set_style_bg_color(btn_done, COL_BTN, 0);
@@ -760,6 +878,22 @@ static void settings_create(lv_obj_t *scr)
     lv_label_set_text(lbl_done, "DONE");
     lv_obj_set_style_text_font(lbl_done, &lv_font_montserrat_24, 0);
     lv_obj_center(lbl_done);
+
+    lv_obj_t *spacer = lv_obj_create(s_settings);         /* (the header's room) */
+    lv_obj_remove_style_all(spacer);
+    lv_obj_set_size(spacer, 10, 80);
+
+    /* The pages behind Settings, one button each (from their own files) */
+    lv_obj_t *nav = lv_obj_create(s_settings);
+    lv_obj_remove_style_all(nav);
+    lv_obj_set_size(nav, 672, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(nav, LV_FLEX_FLOW_ROW_WRAP);
+    lv_obj_set_style_pad_column(nav, 16, 0);
+    lv_obj_set_style_pad_row(nav, 16, 0);
+    lv_obj_remove_flag(nav, LV_OBJ_FLAG_SCROLLABLE);
+    ui_network_add_button(nav);
+    ui_time_add_button(nav);
+    ui_ntfy_add_button(nav);
 
     /* Brightness */
     lv_obj_t *card_b = create_card(s_settings, 24, 120, 672, 200);
@@ -830,22 +964,12 @@ static void settings_create(lv_obj_t *scr)
     lv_obj_align(sub_bv, LV_ALIGN_TOP_LEFT, 0, 36);
     s_btnm_battv = create_choice(card_bv, BATTV_MAP, 170, on_battv_choice);
 
-    /* Phone alerts (ntfy): their own screen */
-    lv_obj_t *card_n = create_card(s_settings, 24, 1830, 672, 150);
-    create_card_title(card_n, "PHONE ALERTS (ntfy)");
-    lv_obj_t *sub_n = lv_label_create(card_n);
-    lv_label_set_text(sub_n, "The K6's alarms on phones,\nover Wi-Fi.");
-    lv_obj_set_style_text_font(sub_n, &lv_font_montserrat_18, 0);
-    lv_obj_set_style_text_color(sub_n, COL_MUTED, 0);
-    lv_obj_align(sub_n, LV_ALIGN_TOP_LEFT, 0, 36);
-    lv_obj_align(ui_ntfy_add_button(card_n), LV_ALIGN_RIGHT_MID, 0, 0);
-
     s_lbl_settings_note = lv_label_create(s_settings);
     lv_label_set_text(s_lbl_settings_note, "");
     lv_obj_set_style_text_font(s_lbl_settings_note, &lv_font_montserrat_18, 0);
     lv_obj_set_style_text_color(s_lbl_settings_note, COL_MUTED, 0);
     lv_obj_set_style_text_align(s_lbl_settings_note, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_align(s_lbl_settings_note, LV_ALIGN_TOP_MID, 0, 2000);
+    lv_obj_set_width(s_lbl_settings_note, 672);
 }
 
 void ui_main_init(void)
@@ -874,6 +998,8 @@ void ui_main_init(void)
     lv_obj_remove_flag(badge_row, LV_OBJ_FLAG_SCROLLABLE);
 
     s_badge_wifi = create_badge(badge_row, "Wi-Fi");
+    lv_obj_add_flag(s_badge_wifi, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(s_badge_wifi, on_badge_wifi, LV_EVENT_CLICKED, NULL);
     s_badge_ble = create_badge(badge_row, "BLE HT");
     s_badge_bme = create_badge(badge_row, "BME280");
     s_badge_batt = create_badge(badge_row, "BATT --");
@@ -910,11 +1036,11 @@ void ui_main_init(void)
     /* ---- Trend Chart Card ---- */
     lv_obj_t *card_chart = create_card(scr, 24, 398, 672, 340);
 
-    lv_obj_t *lbl_chart_hdr = lv_label_create(card_chart);
-    lv_label_set_text(lbl_chart_hdr, "TEMPERATURE TREND");
-    lv_obj_set_style_text_font(lbl_chart_hdr, &lv_font_montserrat_18, 0);
-    lv_obj_set_style_text_color(lbl_chart_hdr, COL_MUTED, 0);
-    lv_obj_align(lbl_chart_hdr, LV_ALIGN_TOP_LEFT, 0, 0);
+    s_lbl_chart_hdr = lv_label_create(card_chart);
+    lv_obj_set_style_text_font(s_lbl_chart_hdr, &lv_font_montserrat_18, 0);
+    lv_obj_set_style_text_color(s_lbl_chart_hdr, COL_MUTED, 0);
+    lv_obj_align(s_lbl_chart_hdr, LV_ALIGN_TOP_LEFT, 0, 0);
+    temp_span_label();
 
     s_lbl_chart_range = lv_label_create(card_chart);
     lv_label_set_text(s_lbl_chart_range, "");
@@ -923,11 +1049,13 @@ void ui_main_init(void)
     lv_obj_align(s_lbl_chart_range, LV_ALIGN_TOP_RIGHT, 0, 0);
 
     s_chart = lv_chart_create(card_chart);
-    lv_obj_set_size(s_chart, 632, 260);
-    lv_obj_align(s_chart, LV_ALIGN_BOTTOM_MID, 0, 0);
+    lv_obj_set_size(s_chart, 632, 220);
+    lv_obj_align(s_chart, LV_ALIGN_TOP_MID, 0, 32);
     lv_chart_set_type(s_chart, LV_CHART_TYPE_LINE);
-    lv_chart_set_point_count(s_chart, PIGALARM_TREND_CAPACITY);
+    lv_chart_set_point_count(s_chart, TEMP_SPAN_PTS[s_temp_span]);
     lv_chart_set_div_line_count(s_chart, 4, 6);
+    lv_obj_add_flag(s_chart, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(s_chart, on_temp_span, LV_EVENT_CLICKED, NULL);
     lv_obj_set_style_bg_color(s_chart, COL_BG, 0);
     lv_obj_set_style_border_color(s_chart, COL_CARD_BORDER, 0);
     lv_obj_set_style_line_color(s_chart, lv_color_hex(0x1E293B), LV_PART_MAIN);
@@ -936,6 +1064,7 @@ void ui_main_init(void)
 
     s_ser_thresh = lv_chart_add_series(s_chart, COL_ALARM, LV_CHART_AXIS_PRIMARY_Y);
     s_ser_temp = lv_chart_add_series(s_chart, COL_ACCENT, LV_CHART_AXIS_PRIMARY_Y);
+    s_temp_axis = ui_time_axis_create(card_chart, s_chart, 44);
 
     /* ---- Threshold Control Card ---- */
     lv_obj_t *card_thresh = create_card(scr, 24, 758, 672, 210);
@@ -1003,6 +1132,16 @@ void ui_main_init(void)
     lv_obj_set_style_text_font(s_lbl_silence, &lv_font_montserrat_24, 0);
     lv_obj_center(s_lbl_silence);
 
+    /* ---- The date and time, between the buttons (tap: the Date & Time page) ---- */
+    s_lbl_clock = lv_label_create(scr);
+    lv_label_set_text(s_lbl_clock, "");
+    lv_obj_set_style_text_font(s_lbl_clock, &lv_font_montserrat_28, 0);
+    lv_obj_set_style_text_color(s_lbl_clock, COL_TEXT, 0);
+    lv_obj_set_style_pad_all(s_lbl_clock, 12, 0);
+    lv_obj_align(s_lbl_clock, LV_ALIGN_TOP_MID, 0, 1096);
+    lv_obj_add_flag(s_lbl_clock, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(s_lbl_clock, on_clock, LV_EVENT_CLICKED, NULL);
+
     /* ---- The battery page: over everything above the bottom row of buttons ---- */
     ui_battery_create(scr, 1160);
 
@@ -1061,7 +1200,9 @@ void ui_main_init(void)
     lv_obj_center(lbl_settings);
 
     settings_create(scr);
+    ui_network_create(scr);
     ui_ntfy_create(scr);        /* PHONE ALERTS, opened from Settings */
+    ui_time_create(scr);
     ui_discover_create(scr);
 
     /* The screen saver's black layer, above everything, catching the waking tap */

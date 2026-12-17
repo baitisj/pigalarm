@@ -1,17 +1,44 @@
 menu "PigAlarm Configuration"
 
     menu "Wi-Fi Settings"
-        config PIGALARM_WIFI_SSID
-            string "Wi-Fi SSID"
-            default "your-ssid"
+        config PIGALARM_WIFI_DEFAULT_ON
+            bool "Wi-Fi on by default"
+            default y
             help
-                SSID of the 2.4 GHz Wi-Fi network.
+                The Wi-Fi page's switch before anyone has touched it (then it is saved in NVS).
+
+        config PIGALARM_WIFI_HOSTNAME
+            string "The P4's name on the network (DHCP host name)"
+            default "pigalarm"
+
+        config PIGALARM_WIFI_SSID
+            string "Wi-Fi SSID to add on the first boot (optional)"
+            default ""
+            help
+                Networks are normally joined on the touchscreen (Settings, Wi-Fi) and remembered in
+                NVS. A network named here is added to that list once, on the first boot with an
+                empty list, as a hidden network (tried even when a scan doesn't show it). Never
+                commit a real one to sdkconfig.defaults: this repository is public.
 
         config PIGALARM_WIFI_PASSWORD
-            string "Wi-Fi Password"
-            default "your-password"
+            string "Its password (optional)"
+            default ""
+    endmenu
+
+    menu "Clock (network time)"
+        config PIGALARM_NTP_SERVER
+            string "Default time server"
+            default "pool.ntp.org"
             help
-                WPA2/WPA3 password for the Wi-Fi network.
+                The SNTP server, until one is picked on the Date & Time page (saved in NVS).
+
+        config PIGALARM_TZ_DEFAULT
+            string "Default time zone (IANA name from main/net_time.c's list)"
+            default "America/Los_Angeles"
+
+        config PIGALARM_CLOCK_24H
+            bool "24 hour clock by default"
+            default n
     endmenu
 
     menu "ntfy Notification Settings"
