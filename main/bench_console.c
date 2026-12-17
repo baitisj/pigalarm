@@ -44,7 +44,7 @@ static const char *TAG = "bench_console";
 
 #if CONFIG_ESP_CONSOLE_UART
 #define CON_UART CONFIG_ESP_CONSOLE_UART_NUM
-#define LINE_MAX 48
+#define CON_LINE_MAX 48
 
 static void show(void)
 {
@@ -178,7 +178,7 @@ static void handle(const char *ln)
 static void console_task(void *arg)
 {
     (void)arg;
-    char ln[LINE_MAX + 1];
+    char ln[CON_LINE_MAX + 1];
     size_t n = 0;
     bool over = false;
     while (1) {
@@ -195,7 +195,7 @@ static void console_task(void *arg)
             over = false;
         } else if (ch < 0x20 || ch >= 0x7F) {
             continue;                     /* not text (the UART's noise at boot): skipped */
-        } else if (n < LINE_MAX) {
+        } else if (n < CON_LINE_MAX) {
             ln[n++] = (char)ch;
         } else {
             over = true;                  /* too long: the whole line is dropped */

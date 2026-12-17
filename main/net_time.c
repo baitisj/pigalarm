@@ -139,7 +139,11 @@ esp_err_t net_time_init(void)
             s_zone = i;
         }
     }
-    s_24h = CONFIG_PIGALARM_CLOCK_24H;
+#ifdef CONFIG_PIGALARM_CLOCK_24H
+    s_24h = true;
+#else
+    s_24h = false;
+#endif
     snprintf(s_server, sizeof s_server, "%s", CONFIG_PIGALARM_NTP_SERVER);
 
     nvs_handle_t h;

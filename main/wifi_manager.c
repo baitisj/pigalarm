@@ -284,7 +284,11 @@ static bool saved_remove(const char *ssid)
 
 static void nvs_load(bool *enabled)
 {
-    *enabled = CONFIG_PIGALARM_WIFI_DEFAULT_ON;
+#ifdef CONFIG_PIGALARM_WIFI_DEFAULT_ON
+    *enabled = true;
+#else
+    *enabled = false;
+#endif
     nvs_handle_t h;
     if (nvs_open(NVS_NS, NVS_READWRITE, &h) != ESP_OK) {
         return;
@@ -589,7 +593,7 @@ static void on_disconnected(const msg_t *m)
             return;
         }
         s_target_new = false;
-        char msg[64];
+        char msg[96];
         snprintf(msg, sizeof msg, "Couldn't join %.30s: %s", s_target.ssid, why);
         set_state(WIFI_MGR_IDLE, NULL);
         s_backoff_i = 0;
@@ -602,7 +606,7 @@ static void on_disconnected(const msg_t *m)
         s_connect_deadline_us = esp_timer_get_time() + CONNECT_TIMEOUT_US;
         return;
     }
-    char msg[64];
+    char msg[96];
     snprintf(msg, sizeof msg, "Couldn't join %.30s: %s", s_target.ssid, why);
     if (s_scan_pending) {
         s_scan_pending = false;
