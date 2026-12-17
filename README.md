@@ -3,7 +3,7 @@
 Freeze-alarm and temperature monitoring system built for the **Waveshare ESP32-P4-WIFI6-Touch-LCD-5** (720 × 1280 MIPI-DSI IPS, 5-point GT911 touch, onboard ESP32-C6 Wi-Fi 6 / BLE 5 co-processor).
 
 When a **BME280** temperature sensor drops below a touchscreen-adjustable threshold—or loses I2C connection—PigAlarm notifies:
-1. **Mobile phones** via **ntfy** (HTTPS POST with urgent priority)
+1. **Mobile phones** via **ntfy** (HTTPS, urgent priority for alarms; see [Phone alerts](#phone-alerts-ntfy))
 2. **Ham radio** via **BLE Nordic UART Service (NUS)** to a **Blowfang** UV-5R Mini HT, which relays each alert as a low-power 440.850 MHz FSK packet to a UV-K6 that strobes its flashlight and wheeks like a guinea pig (see [docs/RADIO_RELAY.md](docs/RADIO_RELAY.md); a 2 m cross-band repeater stage comes next)
 
 Internally, all measurements, thresholds, trend buffers, NVS storage, and BLE commands use **MKS units** (`°C`, `Pa`, `% RH`). A lower-left touchscreen toggle switches the UI between **°C (MKS)** and **°F (Freedom Units)**:
@@ -19,6 +19,7 @@ Internally, all measurements, thresholds, trend buffers, NVS storage, and BLE co
 - **Wi-Fi (Settings, Wi-Fi):** An on/off switch, networks nearby (signal bars, padlock, tap to join; the password is typed on a large on-screen keyboard), joining a hidden network by name, up to 8 saved networks (most recent first, joined by themselves at boot and after a drop, retrying every 15 s to 5 min; **FORGET** asks twice), and the connection's details (IP, router, DNS, signal, channel, security, MAC). Saved networks and passwords are kept in NVS only (namespace `wifi_mgr`), never logged or shown. The dashboard's `Wi-Fi` badge is green when connected, red when on but not connected, grey when off; tapping it opens the page. Code: `main/wifi_manager.c`, `main/ui_network.c`. Other code waits for Wi-Fi with `wifi_manager_wait_connected()` or checks `wifi_manager_is_connected()`.
 - **Clock (Settings, Date & Time):** Network time (SNTP, `pool.ntp.org` by default, asked when Wi-Fi joins and then hourly), a time zone (US zones, UTC and a few others; default Pacific), 12 or 24 hour clock, and the time server, all saved in NVS (namespace `net_time`). The board has no clock battery, so after a power cut the time returns with Wi-Fi. Code: `main/net_time.c`, `main/ui_time.c`.
 - **Screen Saver:** After the idle time the backlight turns off and the screen goes black. A tap wakes it and doesn't press the button under your finger. An active, unsilenced alarm or any new alert wakes the screen and keeps it on.
+- **Phone Alerts (ntfy):** The K6's alerts (low temperature, sensor fault, cleared, test, repeater battery low and OK) also go to phones subscribed to PigAlarm's ntfy topic, held while Wi-Fi is down. See [Phone alerts](#phone-alerts-ntfy).
 - **Screen Mirror (web):** The screen in a web browser on the same Wi-Fi, at `http://P4-ADDRESS/` (the boot log prints it), with taps and drags sent back as touches. The page polls the screen as changed 40 × 40 tiles of run-length-coded RGB565 ([main/mirror_codec.h](main/mirror_codec.h)), copied from LVGL's flush into a 1.8 MB PSRAM shadow frame only while someone watches (nothing is copied 30 s after the last viewer leaves). On by default (`CONFIG_PIGALARM_MIRROR_DEFAULT_ON`), no password until one is set (any user name); both saved in NVS and set on the touchscreen (Settings > Mirror: on/off switch, the address, SET PASSWORD on the on-screen keyboard, REMOVE) or over the bench console (`pig mirror ...`).
 - **BLE NUS Client:** Connects to Blowfang's Nordic UART Service (`6E400001-...`). See [docs/BLE_PROTOCOL.md](docs/BLE_PROTOCOL.md).
 - **Radio Relay (`blowfang/`):** The UV-5R Mini's NUS-to-70 cm relay module and the K6's alert receiver, built inside a [blowfang](https://github.com/baitisj/blowfang) checkout. See [docs/RADIO_RELAY.md](docs/RADIO_RELAY.md).
@@ -56,7 +57,8 @@ The header's own `SDA`/`SCL` pins (4 and 6) are GPIO7/GPIO8, the onboard bus sha
    ```
    Navigate to **PigAlarm Configuration** and set:
    - **Wi-Fi SSID / Password** (optional: networks are normally joined on the touchscreen; one named here is added once on the first boot. Don't commit a real one.)
-   - **ntfy Server Base URL / Topic / optional Bearer Token**
+   - **ntfy Server Base URL** (leave the topic and token empty: the topic is made on first
+     boot and both are set on the PHONE ALERTS screen, never committed)
    - **BME280 I2C GPIOs & Address** (if different from SDA `GPIO22`, SCL `GPIO21`, `0x76`)
 3. Build, flash, and monitor:
    ```bash
@@ -67,6 +69,37 @@ The header's own `SDA`/`SCL` pins (4 and 6) are GPIO7/GPIO8, the onboard bus sha
    idf.py -B "build/$profile" -p /dev/ttyUSB0 flash monitor
    ```
 
+## Phone alerts (ntfy)
+
+Every alert that goes to the K6 is also published to an [ntfy](https://ntfy.sh) topic, so phones
+with the ntfy app (Android, iPhone) get it as a push notification:
+
+| Alert | Title | Priority | Tags (emoji) |
+|---|---|---|---|
+| Low temperature | PigAlarm: LOW TEMPERATURE | 5 (urgent) | pig, rotating_light, snowflake |
+| Sensor lost | PigAlarm: BME280 SENSOR LOST | 5 (urgent) | pig, warning, electric_plug |
+| Repeater battery low | PigAlarm: REPEATER BATTERY LOW | 4 (high) | pig, battery, warning |
+| Test (touchscreen) | PigAlarm: Test Alert | 4 (high) | pig, radio, bell |
+| Cleared | PigAlarm: Condition Cleared | 3 | pig, white_check_mark |
+| Battery OK | PigAlarm: Repeater battery OK | 3 | pig, battery, white_check_mark |
+
+- **Setting up:** Settings, then **PHONE ALERTS**. On first boot the P4 makes up a hard-to-guess
+  topic (`pigalarm-` and 16 random characters) and shows it with a QR code: scan it on each phone
+  and subscribe in the ntfy app. Anyone who knows a topic on ntfy.sh can read it, so the real
+  topic and any access token live only in the P4's NVS, never in this public repository or a
+  bench job. The screen also has an on/off switch, the server (default `https://ntfy.sh`, or a
+  self-hosted one), the topic, an optional access token (sent as `Authorization: Bearer`), **NEW
+  TOPIC** (two taps; phones must subscribe again) and **SEND TEST**.
+- **Offline:** messages wait in a queue of 16 while Wi-Fi is down and go out when it is back,
+  each saying how long it was held. A re-alert replaces a waiting message for the same alarm.
+  Full, the oldest message below urgent is dropped first.
+- **Retries:** no answer, HTTP 429 or 5xx: tried again after 5 s, doubling to 5 min (at least
+  60 s after a 429). Any other 4xx (bad topic, token refused) is dropped and shown on the screen.
+- **Rate:** ntfy.sh allows 250 messages a day, so re-alerts of one alarm go to phones at most
+  every 5 minutes (`NTFY_REALERT_MIN_S`), whatever the radio's repeat interval.
+- Messages are JSON posted to the server's root URL (`main/ntfy_msg.c`, tested on the PC by
+  `test/host/ntfy_msg_test.c`); Wi-Fi itself is `main/wifi_manager.c`.
+
 ## Bench console (settings over the serial port)
 
 The console UART (115200 baud, the board's USB serial) takes these lines, ended by Enter:
@@ -76,6 +109,11 @@ The console UART (115200 baud, the board's USB serial) takes these lines, ended 
   time, brightness and unit. An active, unsilenced alarm keeps the screen on and its idle time at 0
 - `pig thresh C`: sets the alarm threshold in degrees C (-40.0 to 60.0), e.g. `pig thresh 12.5`,
   saved like a change from the touchscreen
+- `pig ntfy`: phone alerts: on or off, server, topic (masked, as bench logs can be public), token
+  set or not, Wi-Fi, messages waiting, sent, last HTTP status. `pig ntfy on` / `off`,
+  `pig ntfy test`, `pig ntfy url URL`, `pig ntfy topic T` (`topic new` for a random one) and
+  `pig ntfy token T` (`-` clears) change them. Bench jobs sit on a public branch: set a real topic
+  or token on the touchscreen, not through a job
 - `pig wifi on` / `pig wifi off`: the Wi-Fi switch; `pig wifi scan`: lists the networks nearby
   (signal, channel, open or not, saved). `pig show` also prints a `wifi:` line (state, network,
   IP, signal, saved count) and a `clock:` line (local time, zone, synced). There is no join command:

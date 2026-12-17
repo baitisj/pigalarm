@@ -9,6 +9,7 @@ idf_component_register(
         wifi_manager.c
         net_time.c
         ntfy_client.c
+        ntfy_msg.c
         ble_bms.c
         ble_nus_client.c
         bms_disc.c
@@ -24,6 +25,7 @@ idf_component_register(
         ui_main.c
         ui_mirror.c
         ui_network.c
+        ui_ntfy.c
         ui_time.c
         ui_time_axis.c
     INCLUDE_DIRS "."

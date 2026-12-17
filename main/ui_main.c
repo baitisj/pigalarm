@@ -17,6 +17,7 @@
 #include "ui_kbd.h"
 #include "ui_mirror.h"
 #include "ui_network.h"
+#include "ui_ntfy.h"
 #include "ui_time.h"
 #include "ui_time_axis.h"
 #include "wifi_manager.h"
@@ -196,6 +197,7 @@ static void settings_close(void)
     if (s_settings) {
         lv_obj_add_flag(s_settings, LV_OBJ_FLAG_HIDDEN);
     }
+    ui_ntfy_show(false);
     ui_network_close();
     ui_time_close();
     ui_mirror_show(false);
@@ -893,6 +895,7 @@ static void settings_create(lv_obj_t *scr)
     lv_obj_remove_flag(nav, LV_OBJ_FLAG_SCROLLABLE);
     ui_network_add_button(nav);
     ui_time_add_button(nav);
+    ui_ntfy_add_button(nav);
     ui_mirror_add_button(nav);
 
     /* Brightness */
@@ -1201,6 +1204,7 @@ void ui_main_init(void)
 
     settings_create(scr);
     ui_network_create(scr);
+    ui_ntfy_create(scr);        /* PHONE ALERTS, opened from Settings */
     ui_time_create(scr);
     ui_mirror_create(scr);      /* SCREEN MIRROR, opened from Settings */
     ui_discover_create(scr);

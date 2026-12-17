@@ -9,6 +9,7 @@
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "ntfy_client.h"
 #include "net_time.h"
 #include "screen_mirror.h"
 #include "sdkconfig.h"
@@ -88,6 +89,12 @@ void app_main(void)
     } else {
         net_time_init();
     }
+    /* phone alerts: queued, sent whenever Wi-Fi is up */
+    esp_err_t ntfy_err = ntfy_client_init();
+    if (ntfy_err != ESP_OK) {
+        ESP_LOGW(TAG, "ntfy init: %s (no phone alerts)", esp_err_to_name(ntfy_err));
+    }
+
     ble_nus_client_set_ready_cb(alert_manager_on_link_ready);
     ble_bms_set_cb(on_battery);
     esp_err_t ble_err = ble_nus_client_init();

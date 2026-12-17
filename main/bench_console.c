@@ -10,6 +10,15 @@
      pig show             (also the repeater battery's last read: charge, volts, amps, age)
      pig batt PCT         the low-battery alarm, 0 (off) to 90 %, e.g. "pig batt 10" (saved in NVS)
      pig battv V          the low-voltage alarm, 0 (off) or 9.00 to 14.00 V, e.g. "pig battv 12.0"
+     pig ntfy             phone alerts: on/off, server, topic (masked: bench logs can be public),
+                          token set or not, Wi-Fi, waiting, sent, last HTTP status
+     pig ntfy on|off      switch phone alerts on or off (saved in NVS)
+     pig ntfy test        queue a test message to the phones
+     pig ntfy url URL     the ntfy server, e.g. "pig ntfy url https://ntfy.sh"
+     pig ntfy topic T     the topic (A-Z a-z 0-9 _ -); "pig ntfy topic new" makes a random one.
+                          Bench jobs sit on a public branch: set a real topic or token on the
+                          touchscreen, not through a bench job
+     pig ntfy token T     the access token, "pig ntfy token -" clears it (never printed)
      pig show             (also Wi-Fi: state, network, IP, signal; and the clock: time, zone, synced)
      pig wifi on|off      the Wi-Fi switch (saved in NVS, as the touchscreen's)
      pig wifi scan        scan and list the networks nearby (names, signal, saved)
@@ -28,6 +37,7 @@
 #include "bench_console.h"
 
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -39,6 +49,7 @@
 #include "net_time.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "ntfy_client.h"
 #include "screen_mirror.h"
 #include "sdkconfig.h"
 #include "ui_main.h"
@@ -48,7 +59,9 @@ static const char *TAG = "bench_console";
 
 #if CONFIG_ESP_CONSOLE_UART
 #define CON_UART CONFIG_ESP_CONSOLE_UART_NUM
-#define CON_LINE_MAX 48
+#define CON_LINE_MAX 128
+
+static void ntfy_show(void);
 
 static void show(void)
 {
@@ -79,6 +92,8 @@ static void show(void)
              saving ? "saver" : "on", (unsigned long)(idle_ms / 1000u),
              (unsigned)cfg.screensaver_s, (unsigned)cfg.brightness_pct,
              cfg.unit_mode == UNIT_MODE_FREEDOM ? "F" : "C");
+    ntfy_show();
+    screen_mirror_log_status();
     wifi_mgr_status_t w;
     wifi_manager_get_status(&w);
     wifi_mgr_saved_t saved[WIFI_MGR_SAVED_MAX];
@@ -104,7 +119,63 @@ static void wifi_scan_list(void)
         ESP_LOGI(TAG, "  %4d dBm ch%-2u %s%s%s", (int)ap[i].rssi, (unsigned)ap[i].channel, ap[i].ssid,
                  ap[i].secure ? "" : " (open)", ap[i].saved ? " [saved]" : "");
     }
-    screen_mirror_log_status();
+}
+
+static void ntfy_show(void)
+{
+    pigalarm_ntfy_settings_t n;
+    app_config_get_ntfy(&n);
+    ntfy_status_t st;
+    ntfy_client_get_status(&st);
+    char masked[40];
+    ntfy_topic_masked(masked, sizeof(masked), n.topic);
+    char age[24] = "never";
+    if (st.last_ok_age_s != UINT32_MAX) {
+        snprintf(age, sizeof(age), "%lu s ago", (unsigned long)st.last_ok_age_s);
+    }
+    ESP_LOGI(TAG, "ntfy: %s, %s topic %s, token %s, wifi=%s, waiting=%u (retry in %lu s), sent=%lu, failed=%lu, "
+             "dropped=%lu, last HTTP %d, last ok %s%s%s",
+             n.enabled ? "on" : "off", n.url, masked, n.token[0] ? "set" : "none", st.wifi ? "up" : "down",
+             (unsigned)st.pending, (unsigned long)st.retry_in_s, (unsigned long)st.sent, (unsigned long)st.failed,
+             (unsigned long)st.dropped, st.last_http, age, st.last_error[0] ? ", last: " : "", st.last_error);
+}
+
+static void ntfy_cmd(const char *arg)
+{
+    esp_err_t err = ESP_OK;
+    if (!arg[0]) {
+        /* just show it */
+    } else if (strcmp(arg, "on") == 0 || strcmp(arg, "off") == 0) {
+        bool on = arg[1] == 'n';
+        err = app_config_set_ntfy_enabled(on);
+        if (!on) {
+            ntfy_client_flush();
+        }
+    } else if (strcmp(arg, "test") == 0) {
+        err = ntfy_client_send_test();
+    } else if (strncmp(arg, "url ", 4) == 0) {
+        err = app_config_set_ntfy_url(arg + 4);
+        if (err == ESP_OK) {
+            ntfy_client_flush();
+        }
+    } else if (strcmp(arg, "topic new") == 0) {
+        err = app_config_new_ntfy_topic(NULL, 0);
+        ntfy_client_flush();
+    } else if (strncmp(arg, "topic ", 6) == 0) {
+        err = app_config_set_ntfy_topic(arg + 6);
+        if (err == ESP_OK) {
+            ntfy_client_flush();
+        }
+    } else if (strncmp(arg, "token ", 6) == 0) {
+        err = app_config_set_ntfy_token(strcmp(arg + 6, "-") == 0 ? "" : arg + 6);
+    } else {
+        ESP_LOGW(TAG, "pig ntfy: on, off, test, url URL, topic T, topic new, token T (- clears)");
+        return;
+    }
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "pig ntfy: %s", esp_err_to_name(err));
+    }
+    ntfy_show();
 }
 
 static void find_list(void)
@@ -129,7 +200,11 @@ static void find_list(void)
 
 static void handle(const char *ln)
 {
-    if (strcmp(ln, "pig show") == 0) {
+    if (strcmp(ln, "pig ntfy") == 0) {
+        ntfy_cmd("");
+    } else if (strncmp(ln, "pig ntfy ", 9) == 0) {
+        ntfy_cmd(ln + 9);
+    } else if (strcmp(ln, "pig show") == 0) {
         show();
     } else if (strcmp(ln, "pig wifi on") == 0 || strcmp(ln, "pig wifi off") == 0) {
         bool on = ln[10] == 'n';
@@ -220,7 +295,8 @@ void bench_console_start(void)
         return;
     }
     xTaskCreate(console_task, "bench_con", 6144, NULL, 2, NULL);
-    ESP_LOGI(TAG, "bench console on UART%d: pig show, pig thresh C, pig batt PCT, pig battv V, pig wifi on|off|scan, pig state, pig find, pig mirror", CON_UART);
+    ESP_LOGI(TAG, "bench console on UART%d: pig show, pig thresh C, pig batt PCT, pig battv V, pig wifi on|off|scan, "
+             "pig ntfy, pig state, pig find, pig mirror", CON_UART);
 }
 #else
 void bench_console_start(void)

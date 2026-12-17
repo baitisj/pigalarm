@@ -38,8 +38,8 @@ concurrency:
 
 jobs:
   # main/'s parts that need no ESP-IDF, on the PC (seconds): the repeater battery's JBD and
-  # Eco-Worthy BMC protocols, its alarm, the battery finder's list and the screen mirror's wire
-  # format. Add a test as one step.
+  # Eco-Worthy BMC protocols, its alarm, the battery finder's list, the screen mirror's wire
+  # format and the ntfy phone alerts' JSON and queue. Add a test as one step.
   host-tests:
     runs-on: ubuntu-24.04
     steps:
@@ -68,6 +68,12 @@ jobs:
             test/host/batt_alarm_test.c \
             main/batt_alarm.c
           ./batt_alarm_test
+      - name: ntfy_msg
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror -I main -o ntfy_msg_test \
+            test/host/ntfy_msg_test.c \
+            main/ntfy_msg.c
+          ./ntfy_msg_test
       - name: mirror_codec
         run: |
           cc -std=c11 -Wall -Wextra -Werror -I main -o mirror_codec_test \

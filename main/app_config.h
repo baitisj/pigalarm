@@ -3,6 +3,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "esp_err.h"
+#include "ntfy_msg.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -92,6 +93,32 @@ esp_err_t app_config_set_bms(const uint8_t addr[6], uint8_t addr_type, const cha
 
 #define PIGALARM_REALERT_MIN_S 30
 #define PIGALARM_REALERT_MAX_S 1200
+
+/* Phone alerts over ntfy (main/ntfy_client.c), kept apart from pigalarm_settings_t so the
+ * strings aren't copied on every app_config_get */
+typedef struct {
+    bool enabled;
+    char url[NTFY_URL_MAX];         /* server, e.g. "https://ntfy.sh" (no trailing slash) */
+    char topic[NTFY_TOPIC_MAX];     /* made at random on first boot: "pigalarm-..." */
+    char token[NTFY_TOKEN_MAX];     /* "" = none, else an access token sent as Bearer */
+} pigalarm_ntfy_settings_t;
+
+void app_config_get_ntfy(pigalarm_ntfy_settings_t *out);
+
+esp_err_t app_config_set_ntfy_enabled(bool enabled);
+
+/* ESP_ERR_INVALID_ARG (and nothing saved) unless ntfy_url_valid(); a trailing slash is dropped */
+esp_err_t app_config_set_ntfy_url(const char *url);
+
+/* ESP_ERR_INVALID_ARG unless ntfy_topic_valid() */
+esp_err_t app_config_set_ntfy_topic(const char *topic);
+
+/* "" clears it. ESP_ERR_INVALID_ARG for spaces, quotes or anything but printable ASCII. */
+esp_err_t app_config_set_ntfy_token(const char *token);
+
+/* A new random topic ("pigalarm-" + 16 characters), saved and copied to out (may be NULL).
+ * Phones subscribed to the old one stop getting alerts until they subscribe to this one. */
+esp_err_t app_config_new_ntfy_topic(char *out, size_t size);
 
 /**
  * Helper conversions between internal MKS (deg C) and display Freedom Units (deg F).
