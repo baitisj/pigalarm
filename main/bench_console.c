@@ -10,6 +10,9 @@
      pig show             (also the repeater battery's last read: charge, volts, amps, age)
      pig batt PCT         the low-battery alarm, 0 (off) to 90 %, e.g. "pig batt 10" (saved in NVS)
      pig battv V          the low-voltage alarm, 0 (off) or 9.00 to 14.00 V, e.g. "pig battv 12.0"
+     pig show             (also Wi-Fi: state, network, IP, signal; and the clock: time, zone, synced)
+     pig wifi on|off      the Wi-Fi switch (saved in NVS, as the touchscreen's)
+     pig wifi scan        scan and list the networks nearby (names, signal, saved)
      pig state            send the current state once over Bluetooth (ALERT, FAULT, or CLEAR with
                           the last reading, and BATT LOW while the battery is low), for a receiver
                           that missed a CLEAR
@@ -26,10 +29,12 @@
 #include "ble_bms.h"
 #include "driver/uart.h"
 #include "esp_log.h"
+#include "net_time.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "sdkconfig.h"
 #include "ui_main.h"
+#include "wifi_manager.h"
 
 static const char *TAG = "bench_console";
 
@@ -66,12 +71,43 @@ static void show(void)
              saving ? "saver" : "on", (unsigned long)(idle_ms / 1000u),
              (unsigned)cfg.screensaver_s, (unsigned)cfg.brightness_pct,
              cfg.unit_mode == UNIT_MODE_FREEDOM ? "F" : "C");
+    wifi_mgr_status_t w;
+    wifi_manager_get_status(&w);
+    wifi_mgr_saved_t saved[WIFI_MGR_SAVED_MAX];
+    size_t n_saved = wifi_manager_get_saved(saved, WIFI_MGR_SAVED_MAX);
+    ESP_LOGI(TAG, "wifi: %s%s%s, ip=%s, rssi=%d, saved=%u%s%s", wifi_manager_state_name(w.state),
+             w.ssid[0] ? " " : "", w.ssid, w.ip[0] ? w.ip : "-", (int)w.rssi, (unsigned)n_saved,
+             w.message[0] ? ", " : "", w.message);
+    char clock[16], date[32];
+    net_time_format_clock(clock, sizeof clock);
+    net_time_format_date(date, sizeof date);
+    ESP_LOGI(TAG, "clock: %s %s, zone=%s, synced=%s", date[0] ? date : "-", clock,
+             net_time_zone(net_time_get_zone())->id, net_time_is_synced() ? "yes" : "no");
+}
+
+static void wifi_scan_list(void)
+{
+    wifi_manager_scan();
+    vTaskDelay(pdMS_TO_TICKS(8000));
+    wifi_mgr_ap_t ap[WIFI_MGR_SCAN_MAX];
+    size_t n = wifi_manager_get_scan(ap, WIFI_MGR_SCAN_MAX);
+    ESP_LOGI(TAG, "wifi scan: %u networks", (unsigned)n);
+    for (size_t i = 0; i < n; i++) {
+        ESP_LOGI(TAG, "  %4d dBm ch%-2u %s%s%s", (int)ap[i].rssi, (unsigned)ap[i].channel, ap[i].ssid,
+                 ap[i].secure ? "" : " (open)", ap[i].saved ? " [saved]" : "");
+    }
 }
 
 static void handle(const char *ln)
 {
     if (strcmp(ln, "pig show") == 0) {
         show();
+    } else if (strcmp(ln, "pig wifi on") == 0 || strcmp(ln, "pig wifi off") == 0) {
+        bool on = ln[10] == 'n';
+        esp_err_t err = wifi_manager_set_enabled(on);
+        ESP_LOGI(TAG, "pig wifi %s: %s", on ? "on" : "off", esp_err_to_name(err));
+    } else if (strcmp(ln, "pig wifi scan") == 0) {
+        wifi_scan_list();
     } else if (strcmp(ln, "pig state") == 0) {
         alert_manager_send_state();
     } else if (strncmp(ln, "pig thresh ", 11) == 0) {
@@ -147,8 +183,8 @@ void bench_console_start(void)
         ESP_LOGW(TAG, "no bench console: %s", esp_err_to_name(err));
         return;
     }
-    xTaskCreate(console_task, "bench_con", 3072, NULL, 2, NULL);
-    ESP_LOGI(TAG, "bench console on UART%d: pig show, pig thresh C, pig batt PCT, pig battv V, pig state", CON_UART);
+    xTaskCreate(console_task, "bench_con", 6144, NULL, 2, NULL);
+    ESP_LOGI(TAG, "bench console on UART%d: pig show, pig thresh C, pig batt PCT, pig battv V, pig wifi on|off|scan, pig state", CON_UART);
 }
 #else
 void bench_console_start(void)

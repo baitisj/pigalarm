@@ -14,8 +14,10 @@ Internally, all measurements, thresholds, trend buffers, NVS storage, and BLE co
 
 - **BME280 Monitoring (`I2C Port 1`):** Forced-mode sampling to minimize self-heating, full Bosch compensation formulas, chip-ID verification on every poll, a BMP280 accepted too (chip ID `0x58`: temperature and pressure, no humidity; many HW-611 breakouts sold as BME280 carry one), automatic I2C bus recovery, and `SENSOR_FAULT` alarming after consecutive misses.
 - **Alert State Machine:** Configurable threshold (default 65 °F, persisted in NVS), clear hysteresis, periodic re-alerts while active, **Silence** toggle, and a **Test Alert** button.
-- **720 × 1280 LVGL v9 Dashboard:** Live status badges (`Wi-Fi`, `BLE HT`, `BME280`), large temperature/humidity/pressure card, rolling 120-sample trend chart with threshold line, `-`/`+` threshold controls, lower-left Eagle/Globe unit toggle, and lower-right **Settings** button.
+- **720 × 1280 LVGL v9 Dashboard:** Live status badges (`Wi-Fi`, `BLE HT`, `BME280`), large temperature/humidity/pressure card, a temperature graph over the last 24 h, 6 h or 1 h (tap it to switch) with the threshold line and clock times on its axis (date above midnight; relative "-6h ... now" until the clock is set), the date and time between the buttons, `-`/`+` threshold controls, lower-left Eagle/Globe unit toggle, and lower-right **Settings** button.
 - **Settings Screen:** Backlight brightness (10-100 %), screen saver (1, 2, 5 or 10 min, or never; default 2 min), °C/°F, and how often an active alarm repeats (30 s to 20 min; default 15 min). Each change is saved in NVS at once and kept through restarts and firmware updates (the `nvs` partition sits after the app, outside the merged image). Defaults: `CONFIG_PIGALARM_BRIGHTNESS_PCT`, `CONFIG_PIGALARM_SCREENSAVER_SEC`, `CONFIG_PIGALARM_DEFAULT_UNIT_FREEDOM`. The boot log's `Loaded settings:` line shows them with a boot counter.
+- **Wi-Fi (Settings, Wi-Fi):** An on/off switch, networks nearby (signal bars, padlock, tap to join; the password is typed on a large on-screen keyboard), joining a hidden network by name, up to 8 saved networks (most recent first, joined by themselves at boot and after a drop, retrying every 15 s to 5 min; **FORGET** asks twice), and the connection's details (IP, router, DNS, signal, channel, security, MAC). Saved networks and passwords are kept in NVS only (namespace `wifi_mgr`), never logged or shown. The dashboard's `Wi-Fi` badge is green when connected, red when on but not connected, grey when off; tapping it opens the page. Code: `main/wifi_manager.c`, `main/ui_network.c`. Other code waits for Wi-Fi with `wifi_manager_wait_connected()` or checks `wifi_manager_is_connected()`.
+- **Clock (Settings, Date & Time):** Network time (SNTP, `pool.ntp.org` by default, asked when Wi-Fi joins and then hourly), a time zone (US zones, UTC and a few others; default Pacific), 12 or 24 hour clock, and the time server, all saved in NVS (namespace `net_time`). The board has no clock battery, so after a power cut the time returns with Wi-Fi. Code: `main/net_time.c`, `main/ui_time.c`.
 - **Screen Saver:** After the idle time the backlight turns off and the screen goes black. A tap wakes it and doesn't press the button under your finger. An active, unsilenced alarm or any new alert wakes the screen and keeps it on.
 - **BLE NUS Client:** Connects to Blowfang's Nordic UART Service (`6E400001-...`). See [docs/BLE_PROTOCOL.md](docs/BLE_PROTOCOL.md).
 - **Radio Relay (`blowfang/`):** The UV-5R Mini's NUS-to-70 cm relay module and the K6's alert receiver, built inside a [blowfang](https://github.com/baitisj/blowfang) checkout. See [docs/RADIO_RELAY.md](docs/RADIO_RELAY.md).
@@ -52,7 +54,7 @@ The header's own `SDA`/`SCL` pins (4 and 6) are GPIO7/GPIO8, the onboard bus sha
      menuconfig
    ```
    Navigate to **PigAlarm Configuration** and set:
-   - **Wi-Fi SSID / Password**
+   - **Wi-Fi SSID / Password** (optional: networks are normally joined on the touchscreen; one named here is added once on the first boot. Don't commit a real one.)
    - **ntfy Server Base URL / Topic / optional Bearer Token**
    - **BME280 I2C GPIOs & Address** (if different from SDA `GPIO22`, SCL `GPIO21`, `0x76`)
 3. Build, flash, and monitor:
@@ -66,13 +68,17 @@ The header's own `SDA`/`SCL` pins (4 and 6) are GPIO7/GPIO8, the onboard bus sha
 
 ## Bench console (settings over the serial port)
 
-The console UART (115200 baud, the board's USB serial) takes three lines, ended by Enter:
+The console UART (115200 baud, the board's USB serial) takes these lines, ended by Enter:
 
 - `pig show`: prints the settings (threshold, hysteresis, re-alert interval, boot count), then the
   screen: `on` or `saver` (backlight off), seconds since the last touch or wake, the screen-saver
   time, brightness and unit. An active, unsilenced alarm keeps the screen on and its idle time at 0
 - `pig thresh C`: sets the alarm threshold in degrees C (-40.0 to 60.0), e.g. `pig thresh 12.5`,
   saved like a change from the touchscreen
+- `pig wifi on` / `pig wifi off`: the Wi-Fi switch; `pig wifi scan`: lists the networks nearby
+  (signal, channel, open or not, saved). `pig show` also prints a `wifi:` line (state, network,
+  IP, signal, saved count) and a `clock:` line (local time, zone, synced). There is no join command:
+  passwords are typed on the touchscreen only, so they never pass through bench logs
 - `pig state`: sends the current state once over Bluetooth only (ALERT, FAULT, or CLEAR with the
   last reading), for a K6 that missed a CLEAR
 

@@ -3,6 +3,8 @@
 #include <stdio.h>
 #include <string.h>
 #include "ble_bms.h"
+#include "trend_log.h"
+#include "ui_time_axis.h"
 
 #define COL_BG          lv_color_hex(0x0F172A)
 #define COL_CARD        lv_color_hex(0x1E293B)
@@ -26,6 +28,7 @@ static lv_obj_t *s_lbl_volts, *s_lbl_amps, *s_lbl_amps_sub, *s_lbl_temp, *s_lbl_
 static lv_obj_t *s_lbl_cells_hdr, *s_bar_cell[CELL_ROWS], *s_lbl_cell[CELL_ROWS];
 static lv_obj_t *s_chart, *s_lbl_trend_range;
 static lv_chart_series_t *s_ser_v, *s_ser_min;
+static ui_time_axis_t *s_axis;
 static lv_obj_t *s_lbl_kind, *s_lbl_foot;
 
 static lv_obj_t *card(lv_obj_t *parent, int32_t x, int32_t y, int32_t w, int32_t h)
@@ -191,13 +194,13 @@ void ui_battery_create(lv_obj_t *scr, int32_t h)
     }
 
     /* the voltage over the last day */
-    lv_obj_t *tc = card(s_page, 24, 814, 672, 250);
+    lv_obj_t *tc = card(s_page, 24, 814, 672, 290);
     lv_obj_t *tt = label(tc, &lv_font_montserrat_18, COL_MUTED, LV_ALIGN_TOP_LEFT, 0, 0);
     lv_label_set_text(tt, "VOLTAGE, LAST 24 H");
     s_lbl_trend_range = label(tc, &lv_font_montserrat_18, COL_ACCENT, LV_ALIGN_TOP_RIGHT, 0, 0);
     s_chart = lv_chart_create(tc);
-    lv_obj_set_size(s_chart, 632, 170);
-    lv_obj_align(s_chart, LV_ALIGN_BOTTOM_MID, 0, 0);
+    lv_obj_set_size(s_chart, 632, 168);
+    lv_obj_align(s_chart, LV_ALIGN_TOP_MID, 0, 30);
     lv_chart_set_type(s_chart, LV_CHART_TYPE_LINE);
     lv_chart_set_point_count(s_chart, TREND_PTS);
     lv_chart_set_div_line_count(s_chart, 4, 6);
@@ -208,8 +211,9 @@ void ui_battery_create(lv_obj_t *scr, int32_t h)
     lv_obj_set_style_line_width(s_chart, 3, LV_PART_ITEMS);
     s_ser_v = lv_chart_add_series(s_chart, COL_ACCENT, LV_CHART_AXIS_PRIMARY_Y);
     s_ser_min = lv_chart_add_series(s_chart, COL_ALARM, LV_CHART_AXIS_PRIMARY_Y);
+    s_axis = ui_time_axis_create(tc, s_chart, 44);
 
-    s_lbl_foot = label(s_page, &lv_font_montserrat_18, COL_MUTED, LV_ALIGN_TOP_MID, 0, 1080);
+    s_lbl_foot = label(s_page, &lv_font_montserrat_18, COL_MUTED, LV_ALIGN_TOP_MID, 0, 1114);
     lv_obj_set_style_text_align(s_lbl_foot, LV_TEXT_ALIGN_CENTER, 0);
 }
 
@@ -243,24 +247,18 @@ static void ago(char *buf, size_t n, uint32_t s)
 
 static void trend(const pigalarm_settings_t *cfg)
 {
-    static uint16_t cv[BLE_BMS_TREND_MAX];
-    size_t n = ble_bms_get_trend(cv, BLE_BMS_TREND_MAX);
-    /* the polls in TREND_PTS buckets, newest at the right (a 120 s poll: 5 a bucket) */
-    size_t per = (BLE_BMS_TREND_MAX + TREND_PTS - 1) / TREND_PTS;
+    /* ten-minute averages (trend_log.h), one a point, newest (filling now) at the right */
+    static int16_t cv[TREND_PTS];
+    size_t n = trend_log_get(TREND_BATT_CV, cv, TREND_PTS, NULL, NULL);
     int32_t lo = 1300, hi = 1300;
     bool any = false;
     for (size_t p = 0; p < TREND_PTS; p++) {
-        size_t from_end = (TREND_PTS - 1 - p) * per;     /* polls between this bucket and now */
-        if (from_end >= n) {
+        size_t from_end = TREND_PTS - 1 - p;
+        if (from_end >= n || cv[n - 1 - from_end] == TREND_LOG_NONE) {
             lv_chart_set_value_by_id(s_chart, s_ser_v, p, LV_CHART_POINT_NONE);
             continue;
         }
-        size_t end = n - from_end, start = end > per ? end - per : 0;
-        uint32_t sum = 0;
-        for (size_t i = start; i < end; i++) {
-            sum += cv[i];
-        }
-        int32_t v = (int32_t)(sum / (end - start));
+        int32_t v = cv[n - 1 - from_end];
         lv_chart_set_value_by_id(s_chart, s_ser_v, p, v);
         lo = any && lo < v ? lo : v;
         hi = any && hi > v ? hi : v;
@@ -276,6 +274,7 @@ static void trend(const pigalarm_settings_t *cfg)
     }
     lv_chart_set_axis_range(s_chart, LV_CHART_AXIS_PRIMARY_Y, y0, y1);
     lv_chart_refresh(s_chart);
+    ui_time_axis_update(s_axis, (TREND_PTS - 1) * 600u);
     if (any) {
         lv_label_set_text_fmt(s_lbl_trend_range, "%d.%02d .. %d.%02d V", (int)(lo / 100), (int)(lo % 100),
                               (int)(hi / 100), (int)(hi % 100));
