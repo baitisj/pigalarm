@@ -27,7 +27,9 @@ const ctx = cv.getContext("2d");
 const st = document.getElementById("st");
 const dot = document.getElementById("dot");
 let boot = 0, seq = 0, frames = 0, bytes = 0, lastStat = performance.now();
-const POLL_MS = 150;
+// fast while the screen changes or you touch it, backing off to once a second when it's still
+const POLL_FAST_MS = 150, POLL_IDLE_MS = 1000;
+let pollMs = POLL_FAST_MS, kick = null;
 
 function decodeTile(dv, off, len, img) {
   const d = img.data, n = img.width * img.height;
@@ -66,7 +68,7 @@ function apply(buf) {
   const W = dv.getUint16(12, true), H = dv.getUint16(14, true), TW = dv.getUint16(16, true), TH = dv.getUint16(18, true);
   if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; cv.style.aspectRatio = W + " / " + H; }
   const cols = Math.ceil(W / TW);
-  let off = 20;
+  let off = 20, tiles = 0;
   for (;;) {
     const t = dv.getUint16(off, true); off += 2;
     if (t === 0xffff) break;
@@ -76,8 +78,10 @@ function apply(buf) {
     decodeTile(dv, off, len, img);
     ctx.putImageData(img, x, y);
     off += len;
+    tiles++;
   }
   boot = nb; seq = ns;
+  return tiles;
 }
 
 async function poll() {
@@ -88,13 +92,13 @@ async function poll() {
       if (r.status === 503) { st.textContent = "mirror is off on the device"; dot.className = ""; await sleep(3000); continue; }
       if (!r.ok) throw new Error("HTTP " + r.status);
       const buf = await r.arrayBuffer();
-      apply(buf);
+      pollMs = apply(buf) ? POLL_FAST_MS : Math.min(POLL_IDLE_MS, pollMs * 2);
       frames++; bytes += buf.byteLength;
       dot.className = "on";
       const now = performance.now();
       if (now - lastStat > 2000) {
         st.textContent = "live, " + (frames * 1000 / (now - lastStat)).toFixed(1) + " polls/s, " +
-          (bytes / 1024 / ((now - lastStat) / 1000)).toFixed(0) + " KB/s";
+          (bytes / 1024 / ((now - lastStat) / 1000)).toFixed(1) + " KB/s";
         frames = 0; bytes = 0; lastStat = now;
       }
     } catch (e) {
@@ -103,10 +107,13 @@ async function poll() {
       await sleep(1500);
     }
     const dt = performance.now() - t0;
-    if (dt < POLL_MS) await sleep(POLL_MS - dt);
+    if (dt < pollMs) await wait(pollMs - dt);
   }
 }
 function sleep(ms) { return new Promise(res => setTimeout(res, ms)); }
+// a sleep that a touch cuts short, so the screen answers it at once
+function wait(ms) { return new Promise(res => { const t = setTimeout(done, ms); function done() { clearTimeout(t); kick = null; res(); } kick = done; }); }
+function wake() { pollMs = POLL_FAST_MS; if (kick) kick(); }
 
 // pointer input: d/m/u X Y lines, screen pixels; moves are coalesced to one per 40 ms
 let queue = [], sending = false, down = false, lastMove = 0;
@@ -121,6 +128,7 @@ async function flush() {
   const body = queue.join("\n"); queue = [];
   try { await fetch("input", { method: "POST", body: body }); } catch (e) { /* the poll shows the error */ }
   sending = false;
+  wake();
   if (queue.length) flush();
 }
 cv.addEventListener("pointerdown", ev => { down = true; cv.setPointerCapture(ev.pointerId); push("d", ev); ev.preventDefault(); });

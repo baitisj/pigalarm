@@ -192,6 +192,38 @@ void mirror_copy_area(uint16_t *shadow, uint16_t w, const uint8_t *src, uint32_t
     }
 }
 
+unsigned mirror_copy_area_diff(uint16_t *shadow, const mirror_grid_t *g, uint32_t *tile_seq, uint32_t seq,
+                               const uint8_t *src, uint32_t src_stride, int area_local, int32_t x1,
+                               int32_t y1, int32_t x2, int32_t y2)
+{
+    unsigned changed = 0;
+    for (int32_t ty = y1 / g->th; ty <= y2 / g->th; ty++) {
+        int32_t ry1 = ty * g->th > y1 ? ty * g->th : y1;
+        int32_t ry2 = (ty + 1) * g->th - 1 < y2 ? (ty + 1) * g->th - 1 : y2;
+        for (int32_t tx = x1 / g->tw; tx <= x2 / g->tw; tx++) {
+            int32_t rx1 = tx * g->tw > x1 ? tx * g->tw : x1;
+            int32_t rx2 = (tx + 1) * g->tw - 1 < x2 ? (tx + 1) * g->tw - 1 : x2;
+            size_t row_bytes = (size_t)(rx2 - rx1 + 1) * 2u;
+            int diff = 0;
+            for (int32_t y = ry1; y <= ry2; y++) {
+                const uint8_t *s = area_local
+                    ? src + (size_t)(y - y1) * src_stride + (size_t)(rx1 - x1) * 2u
+                    : src + (size_t)y * src_stride + (size_t)rx1 * 2u;
+                uint16_t *d = shadow + (size_t)y * g->w + rx1;
+                if (diff || memcmp(d, s, row_bytes) != 0) {
+                    diff = 1;
+                    memcpy(d, s, row_bytes);
+                }
+            }
+            if (diff) {
+                tile_seq[ty * g->cols + tx] = seq;
+                changed++;
+            }
+        }
+    }
+    return changed;
+}
+
 int mirror_parse_input(const char *line, uint16_t w, uint16_t h, int *pressed, int32_t *x, int32_t *y)
 {
     char kind = line[0];
