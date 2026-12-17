@@ -69,6 +69,14 @@ size_t ble_bms_discover_get(bms_disc_entry_t *out, size_t max, uint32_t *now_ms,
 /* Watch this battery from now on (saved in NVS; its readings start over), from any task. */
 void ble_bms_use(const uint8_t addr[6], uint8_t addr_type, const char *label);
 
+/* The same for the finder's battery with this label ("BATT_46B0"), for the bench console:
+ * false if the finder hasn't heard it. */
+bool ble_bms_use_label(const char *label);
+
+/* One line for the bench console: which battery is watched (picked on the screen or the build's),
+ * and what the battery link is doing now. */
+void ble_bms_describe(char *buf, size_t n);
+
 #if CONFIG_PIGALARM_BLE_ENABLE && CONFIG_BT_NIMBLE_ENABLED
 /* For ble_nus_client.c, which owns the scan and the connect procedure (host task only): */
 struct ble_gap_disc_desc;
@@ -78,6 +86,7 @@ void ble_bms_on_adv(const struct ble_gap_disc_desc *disc, const struct ble_hs_ad
 bool ble_bms_wants_scan(void);              /* a poll is due and the battery's address is unknown, or the finder is on */
 bool ble_bms_wants_connect(void);           /* a poll is due and the address is known, or the finder has a battery to read */
 int ble_bms_connect(uint8_t own_addr_type); /* start the connection (no scan may be running) */
+bool ble_bms_busy(void);                    /* a battery link is being made or is up: no scan meanwhile */
 #endif
 
 #ifdef __cplusplus

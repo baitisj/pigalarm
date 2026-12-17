@@ -88,6 +88,8 @@ bool ble_bms_discovering(void)
 
 #define SESSION_MS 45000            /* a poll's whole time: scan (when needed), connect, read */
 #define PROBE_MS 20000              /* a finder's read: connect, read the charge, hang up */
+#define RETRY_FAST_S 30u            /* a failed poll: the next one this soon ... */
+#define RETRY_FAST_FAILS 3u         /* ... for the first failures in a row */
 #define FORGET_AFTER_FAILS 3        /* then look for the battery's address again */
 
 enum { PROTO_JBD, PROTO_ECO };
@@ -149,7 +151,13 @@ static void finish(bool ok, const char *why)
     if (own_link && s_conn != BLE_HS_CONN_HANDLE_NONE) {
         ble_gap_terminate(s_conn, BLE_ERR_REM_USER_CONN_TERM);
     }
-    ble_npl_callout_reset(&s_poll_co, ble_npl_time_ms_to_ticks32(CONFIG_PIGALARM_BMS_POLL_SEC * 1000u));
+    /* after a failure, try again in 30 s the first few times (a battery just picked, or one
+     * that missed a poll), then at the usual pace */
+    uint32_t next_s = CONFIG_PIGALARM_BMS_POLL_SEC;
+    if (!ok && s_status.fails <= RETRY_FAST_FAILS && next_s > RETRY_FAST_S) {
+        next_s = RETRY_FAST_S;
+    }
+    ble_npl_callout_reset(&s_poll_co, ble_npl_time_ms_to_ticks32(next_s * 1000u));
     if (s_cb) {
         ble_bms_status_t st;
         ble_bms_get_status(&st);
@@ -340,6 +348,45 @@ size_t ble_bms_discover_get(bms_disc_entry_t *out, size_t max, uint32_t *now, in
     return n;
 }
 
+bool ble_bms_use_label(const char *label)
+{
+    if (!s_lock || !label) {
+        return false;
+    }
+    bool found = false;
+    ble_addr_t a;
+    char l[20];
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    for (size_t i = 0; i < s_disc.n && !found; i++) {
+        bms_disc_label(s_disc.e[i].addr, l, sizeof l);
+        if (strcmp(l, label) == 0 && s_disc.e[i].guess != BMS_DISC_NONE) {
+            a.type = s_disc.e[i].addr_type;
+            memcpy(a.val, s_disc.e[i].addr, 6);
+            found = true;
+        }
+    }
+    xSemaphoreGive(s_lock);
+    if (found) {
+        ble_bms_use(a.val, a.type, label);
+    }
+    return found;
+}
+
+void ble_bms_describe(char *buf, size_t n)
+{
+    pigalarm_settings_t cfg;
+    app_config_get(&cfg);
+    char w[20] = "";
+    if (s_have_addr || s_cfg_addr_ok) {
+        bms_disc_label(s_have_addr ? s_addr.val : s_cfg_addr.val, w, sizeof w);
+    }
+    snprintf(buf, n, "watching %s (%s), link %s%s, poll %s, finder %s",
+             w[0] ? w : "(not found yet)", cfg.bms_picked ? "picked on the screen" : "the build's",
+             s_sess == SESS_POLL ? "poll" : s_sess == SESS_PROBE ? "finder read" : "idle",
+             s_connecting ? " (connecting)" : s_conn != BLE_HS_CONN_HANDLE_NONE ? " (up)" : "",
+             s_due ? "due" : "waiting", s_disc_on ? "on" : "off");
+}
+
 /* host task: the finder turned on or off, a battery picked */
 static void apply_cb(struct ble_npl_event *ev)
 {
@@ -460,8 +507,8 @@ void ble_bms_on_adv(const struct ble_gap_disc_desc *disc, const struct ble_hs_ad
 
 bool ble_bms_wants_scan(void)
 {
-    if (s_disc_on && !s_connecting) {
-        return true;                        /* (the finder listens all the time it is open) */
+    if (s_disc_on && !ble_bms_busy()) {
+        return true;                        /* (the finder listens whenever no battery link is up) */
     }
     return s_enabled && s_due && !s_have_addr && !s_connecting && s_conn == BLE_HS_CONN_HANDLE_NONE;
 }
@@ -486,6 +533,11 @@ static bool probe_ready(void)
     }
     xSemaphoreGive(s_lock);
     return i >= 0;
+}
+
+bool ble_bms_busy(void)
+{
+    return s_connecting || s_conn != BLE_HS_CONN_HANDLE_NONE || s_sess != SESS_NONE;
 }
 
 bool ble_bms_wants_connect(void)
@@ -894,6 +946,17 @@ void ble_bms_use(const uint8_t addr[6], uint8_t addr_type, const char *label)
     app_config_set_bms(addr, addr_type, label);
 }
 
+bool ble_bms_use_label(const char *label)
+{
+    (void)label;
+    return false;
+}
+
+void ble_bms_describe(char *buf, size_t n)
+{
+    snprintf(buf, n, "no battery reading in this build");
+}
+
 size_t ble_bms_discover_get(bms_disc_entry_t *out, size_t max, uint32_t *now, int *watched)
 {
     (void)out;
@@ -925,6 +988,11 @@ int ble_bms_connect(uint8_t own_addr_type)
     return -1;
 }
 
+bool ble_bms_busy(void)
+{
+    return false;
+}
+
 #endif
 
 #else /* no Bluetooth: the finder finds nothing, a pick is only saved */
@@ -938,6 +1006,17 @@ void ble_bms_discover(bool on, bool all_devices)
 void ble_bms_use(const uint8_t addr[6], uint8_t addr_type, const char *label)
 {
     app_config_set_bms(addr, addr_type, label);
+}
+
+bool ble_bms_use_label(const char *label)
+{
+    (void)label;
+    return false;
+}
+
+void ble_bms_describe(char *buf, size_t n)
+{
+    snprintf(buf, n, "no battery reading in this build");
 }
 
 size_t ble_bms_discover_get(bms_disc_entry_t *out, size_t max, uint32_t *now, int *watched)

@@ -34,7 +34,8 @@ static lv_obj_t *s_panel, *s_spinner, *s_lbl_status, *s_lbl_watch, *s_btnm_filte
 static row_t s_rows[ROWS];
 static bool s_all;
 static uint32_t s_open_tick;
-static int s_confirm_row = -1;
+static bool s_confirm;              /* USE tapped once: SURE? on this battery (by address, as rows move) */
+static uint8_t s_confirm_addr[6];
 static uint32_t s_confirm_tick;
 static bms_disc_entry_t s_copy[BMS_DISC_MAX];
 
@@ -84,13 +85,14 @@ static void on_use(lv_event_t *e)
 {
     int i = (int)(intptr_t)lv_event_get_user_data(e);
     row_t *r = &s_rows[i];
-    if (s_confirm_row != i || lv_tick_elaps(s_confirm_tick) > CONFIRM_MS) {
-        s_confirm_row = i;
+    if (!s_confirm || memcmp(s_confirm_addr, r->addr, 6) != 0 || lv_tick_elaps(s_confirm_tick) > CONFIRM_MS) {
+        s_confirm = true;
+        memcpy(s_confirm_addr, r->addr, 6);
         s_confirm_tick = lv_tick_get();
         ui_discover_refresh();
         return;
     }
-    s_confirm_row = -1;
+    s_confirm = false;
     ble_bms_use(r->addr, r->addr_type, r->label);
     ui_discover_refresh();
 }
@@ -242,7 +244,7 @@ void ui_discover_show(bool show)
         return;
     }
     ble_bms_discover(show, s_all);
-    s_confirm_row = -1;
+    s_confirm = false;
     if (show) {
         s_open_tick = lv_tick_get();
         lv_obj_scroll_to_y(s_list, 0, LV_ANIM_OFF);
@@ -358,7 +360,8 @@ static void row_fill(int i, const bms_disc_entry_t *e, uint32_t now, bool watche
     }
 
     /* USE / SURE? / WATCHING */
-    bool confirming = s_confirm_row == i && lv_tick_elaps(s_confirm_tick) <= CONFIRM_MS;
+    bool confirming = s_confirm && memcmp(s_confirm_addr, e->addr, 6) == 0 &&
+                      lv_tick_elaps(s_confirm_tick) <= CONFIRM_MS;
     if (watched) {
         lv_obj_add_flag(r->btn_use, LV_OBJ_FLAG_HIDDEN);
         lv_obj_remove_flag(r->lbl_watching, LV_OBJ_FLAG_HIDDEN);
@@ -402,9 +405,6 @@ void ui_discover_refresh(void)
     }
     for (size_t i = 0; i < n; i++) {
         n_batt += s_copy[i].guess != BMS_DISC_NONE;
-    }
-    if (s_confirm_row >= (int)k) {
-        s_confirm_row = -1;
     }
     for (int i = 0; i < ROWS; i++) {
         if ((size_t)i < k) {
