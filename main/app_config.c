@@ -1,5 +1,8 @@
 #include "app_config.h"
 
+#include <stdio.h>
+#include <string.h>
+
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -17,6 +20,8 @@ static const char *KEY_BOOTS = "boots";
 static const char *KEY_REALERT = "realert_s";
 static const char *KEY_BATT_LOW = "batt_low";
 static const char *KEY_BATT_LOW_CV = "batt_low_cv";
+static const char *KEY_BMS_ADDR = "bms_addr";       /* blob: type, then the 6 address bytes */
+static const char *KEY_BMS_LABEL = "bms_label";
 
 static SemaphoreHandle_t s_lock = NULL;
 static pigalarm_settings_t s_settings = {
@@ -98,6 +103,17 @@ esp_err_t app_config_init(void)
             (val_u16 == 0 || (val_u16 >= PIGALARM_BATT_LOW_MIN_CV && val_u16 <= PIGALARM_BATT_LOW_MAX_CV))) {
             s_settings.batt_low_cv = val_u16;
         }
+        uint8_t blob[7];
+        size_t blob_len = sizeof blob;
+        if (nvs_get_blob(nvs, KEY_BMS_ADDR, blob, &blob_len) == ESP_OK && blob_len == sizeof blob && blob[0] <= 1) {
+            s_settings.bms_picked = true;
+            s_settings.bms_addr_type = blob[0];
+            memcpy(s_settings.bms_addr, blob + 1, 6);
+            size_t label_len = sizeof s_settings.bms_label;
+            if (nvs_get_str(nvs, KEY_BMS_LABEL, s_settings.bms_label, &label_len) != ESP_OK) {
+                s_settings.bms_label[0] = '\0';
+            }
+        }
         uint32_t val_u32 = 0;
         if (nvs_get_u32(nvs, KEY_BOOTS, &val_u32) == ESP_OK) {
             s_settings.boot_count = val_u32;
@@ -128,6 +144,10 @@ esp_err_t app_config_init(void)
              (unsigned)s_settings.brightness_pct,
              (unsigned)s_settings.batt_low_pct,
              (unsigned)s_settings.batt_low_cv / 100u, (unsigned)s_settings.batt_low_cv % 100u);
+    if (s_settings.bms_picked) {
+        /* (the label, not the address: bench logs end up in public places) */
+        ESP_LOGI(TAG, "Repeater battery picked on the screen: %s", s_settings.bms_label);
+    }
     return ESP_OK;
 }
 
@@ -308,5 +328,51 @@ esp_err_t app_config_set_batt_low_cv(uint16_t cv)
         nvs_close(nvs);
     }
     ESP_LOGI(TAG, "Saved battery voltage alarm: %u.%02u V (err=%s)", cv / 100u, cv % 100u, esp_err_to_name(err));
+    return err;
+}
+
+esp_err_t app_config_set_bms(const uint8_t addr[6], uint8_t addr_type, const char *label)
+{
+    if (s_lock) {
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+    }
+    s_settings.bms_picked = addr != NULL;
+    if (addr) {
+        memcpy(s_settings.bms_addr, addr, 6);
+        s_settings.bms_addr_type = addr_type ? 1 : 0;
+        snprintf(s_settings.bms_label, sizeof s_settings.bms_label, "%s", label ? label : "");
+    } else {
+        memset(s_settings.bms_addr, 0, sizeof s_settings.bms_addr);
+        s_settings.bms_addr_type = 0;
+        s_settings.bms_label[0] = '\0';
+    }
+    if (s_lock) {
+        xSemaphoreGive(s_lock);
+    }
+
+    nvs_handle_t nvs;
+    esp_err_t err = nvs_open(NVS_NAMESPACE, NVS_READWRITE, &nvs);
+    if (err == ESP_OK) {
+        if (addr) {
+            uint8_t blob[7] = {addr_type ? 1 : 0};
+            memcpy(blob + 1, addr, 6);
+            err = nvs_set_blob(nvs, KEY_BMS_ADDR, blob, sizeof blob);
+            if (err == ESP_OK) {
+                err = nvs_set_str(nvs, KEY_BMS_LABEL, label ? label : "");
+            }
+        } else {
+            err = nvs_erase_key(nvs, KEY_BMS_ADDR);
+            if (err == ESP_ERR_NVS_NOT_FOUND) {
+                err = ESP_OK;
+            }
+            nvs_erase_key(nvs, KEY_BMS_LABEL);
+        }
+        if (err == ESP_OK) {
+            err = nvs_commit(nvs);
+        }
+        nvs_close(nvs);
+    }
+    ESP_LOGI(TAG, "Saved repeater battery: %s (err=%s)", addr ? (label ? label : "?") : "the build's own",
+             esp_err_to_name(err));
     return err;
 }

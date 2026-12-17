@@ -175,7 +175,8 @@ static int ble_gap_event_cb(struct ble_gap_event *event, void *arg)
 static void ble_nus_start_scan(void)
 {
     struct ble_gap_disc_params params = {0};
-    params.filter_duplicates = 1;
+    /* the battery finder wants every advertisement (signal and last-heard keep updating) */
+    params.filter_duplicates = ble_bms_discovering() ? 0 : 1;
     params.passive = 0;
     params.itvl = BLE_GAP_SCAN_ITVL_MS(100);
     params.window = BLE_GAP_SCAN_WIN_MS(50);
@@ -188,8 +189,9 @@ static void ble_nus_start_scan(void)
 
 /*
  * One scan and one connect procedure at a time serve two links: the Mini (kept up) and the
- * repeater battery's BMS (ble_bms.c: connect, read, hang up every few minutes). Called from the
- * host task after anything that changes what is wanted.
+ * repeater battery's BMS (ble_bms.c: connect, read, hang up every few minutes; while the battery
+ * finder is open, also a scan all the time and a quick read of each battery it finds). Called
+ * from the host task after anything that changes what is wanted.
  */
 void ble_central_resume(void)
 {
