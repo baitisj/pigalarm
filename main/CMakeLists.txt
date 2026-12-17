@@ -22,6 +22,7 @@ idf_component_register(
         ui_icons.c
         ui_kbd.c
         ui_main.c
+        ui_mirror.c
         ui_network.c
         ui_time.c
         ui_time_axis.c
