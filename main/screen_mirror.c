@@ -541,6 +541,9 @@ esp_err_t screen_mirror_start(void)
     if (!s_lock || !s_touch_q) {
         return ESP_ERR_NO_MEM;
     }
+    if (!esp_netif_get_handle_from_ifkey("WIFI_STA_DEF")) {
+        return ESP_ERR_INVALID_STATE;     /* Wi-Fi never started: no network stack to serve on */
+    }
     s_boot = esp_random() | 1u;
     load_settings();
 

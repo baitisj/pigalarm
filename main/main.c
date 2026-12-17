@@ -67,12 +67,6 @@ void app_main(void)
     /* 4. Bring up Wi-Fi 6 (ESP-Hosted over ESP32-C6) and BLE NUS client */
     ESP_ERROR_CHECK(wifi_manager_init());
 
-    /* the screen in a web browser on the Wi-Fi (off in Settings stops it) */
-    esp_err_t mirror_err = screen_mirror_start();
-    if (mirror_err != ESP_OK) {
-        ESP_LOGW(TAG, "screen mirror: %s", esp_err_to_name(mirror_err));
-    }
-
     ble_nus_client_set_ready_cb(alert_manager_on_link_ready);
     ble_bms_set_cb(alert_manager_process_battery);
     esp_err_t ble_err = ble_nus_client_init();
@@ -87,4 +81,10 @@ void app_main(void)
         ESP_LOGE(TAG, "BME280 I2C bus init failed: %s", esp_err_to_name(bme_err));
     }
     xTaskCreate(sensor_poll_task, "bme280_poll", 4096, NULL, 4, NULL);
+
+    /* 6. The screen in a web browser on the Wi-Fi (Settings > MIRROR turns it off) */
+    esp_err_t mirror_err = screen_mirror_start();
+    if (mirror_err != ESP_OK) {
+        ESP_LOGW(TAG, "screen mirror: %s", esp_err_to_name(mirror_err));
+    }
 }
