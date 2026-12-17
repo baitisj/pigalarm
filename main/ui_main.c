@@ -15,6 +15,7 @@
 #include "ui_discover.h"
 #include "ui_icons.h"
 #include "ui_kbd.h"
+#include "ui_mirror.h"
 #include "ui_network.h"
 #include "ui_ntfy.h"
 #include "ui_time.h"
@@ -199,6 +200,7 @@ static void settings_close(void)
     ui_ntfy_show(false);
     ui_network_close();
     ui_time_close();
+    ui_mirror_show(false);
     ui_kbd_close();
     ui_discover_show(false);
 }
@@ -894,6 +896,7 @@ static void settings_create(lv_obj_t *scr)
     ui_network_add_button(nav);
     ui_time_add_button(nav);
     ui_ntfy_add_button(nav);
+    ui_mirror_add_button(nav);
 
     /* Brightness */
     lv_obj_t *card_b = create_card(s_settings, 24, 120, 672, 200);
@@ -1203,6 +1206,7 @@ void ui_main_init(void)
     ui_network_create(scr);
     ui_ntfy_create(scr);        /* PHONE ALERTS, opened from Settings */
     ui_time_create(scr);
+    ui_mirror_create(scr);      /* SCREEN MIRROR, opened from Settings */
     ui_discover_create(scr);
 
     /* The screen saver's black layer, above everything, catching the waking tap */
