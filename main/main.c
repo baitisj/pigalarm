@@ -10,6 +10,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "net_time.h"
+#include "screen_mirror.h"
 #include "sdkconfig.h"
 #include "trend_log.h"
 #include "ui_main.h"
@@ -101,4 +102,10 @@ void app_main(void)
         ESP_LOGE(TAG, "BME280 I2C bus init failed: %s", esp_err_to_name(bme_err));
     }
     xTaskCreate(sensor_poll_task, "bme280_poll", 4096, NULL, 4, NULL);
+
+    /* 6. The screen in a web browser on the Wi-Fi (Settings > MIRROR turns it off) */
+    esp_err_t mirror_err = screen_mirror_start();
+    if (mirror_err != ESP_OK) {
+        ESP_LOGW(TAG, "screen mirror: %s", esp_err_to_name(mirror_err));
+    }
 }

@@ -12,6 +12,8 @@ idf_component_register(
         ble_bms.c
         ble_nus_client.c
         bms_disc.c
+        mirror_codec.c
+        screen_mirror.c
         bms_eco.c
         bms_jbd.c
         trend_log.c
@@ -24,6 +26,8 @@ idf_component_register(
         ui_time.c
         ui_time_axis.c
     INCLUDE_DIRS "."
+    EMBED_TXTFILES
+        mirror_page.html
     REQUIRES
         nvs_flash
         esp_driver_uart
@@ -34,6 +38,7 @@ idf_component_register(
         esp_event
         lwip
         esp_http_client
+        esp_http_server
         mbedtls
         bt
 )

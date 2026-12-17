@@ -19,6 +19,7 @@ Internally, all measurements, thresholds, trend buffers, NVS storage, and BLE co
 - **Wi-Fi (Settings, Wi-Fi):** An on/off switch, networks nearby (signal bars, padlock, tap to join; the password is typed on a large on-screen keyboard), joining a hidden network by name, up to 8 saved networks (most recent first, joined by themselves at boot and after a drop, retrying every 15 s to 5 min; **FORGET** asks twice), and the connection's details (IP, router, DNS, signal, channel, security, MAC). Saved networks and passwords are kept in NVS only (namespace `wifi_mgr`), never logged or shown. The dashboard's `Wi-Fi` badge is green when connected, red when on but not connected, grey when off; tapping it opens the page. Code: `main/wifi_manager.c`, `main/ui_network.c`. Other code waits for Wi-Fi with `wifi_manager_wait_connected()` or checks `wifi_manager_is_connected()`.
 - **Clock (Settings, Date & Time):** Network time (SNTP, `pool.ntp.org` by default, asked when Wi-Fi joins and then hourly), a time zone (US zones, UTC and a few others; default Pacific), 12 or 24 hour clock, and the time server, all saved in NVS (namespace `net_time`). The board has no clock battery, so after a power cut the time returns with Wi-Fi. Code: `main/net_time.c`, `main/ui_time.c`.
 - **Screen Saver:** After the idle time the backlight turns off and the screen goes black. A tap wakes it and doesn't press the button under your finger. An active, unsilenced alarm or any new alert wakes the screen and keeps it on.
+- **Screen Mirror (web):** The screen in a web browser on the same Wi-Fi, at `http://P4-ADDRESS/` (the boot log prints it), with taps and drags sent back as touches. The page polls the screen as changed 40 × 40 tiles of run-length-coded RGB565 ([main/mirror_codec.h](main/mirror_codec.h)), copied from LVGL's flush into a 1.8 MB PSRAM shadow frame only while someone watches (nothing is copied 30 s after the last viewer leaves). On by default (`CONFIG_PIGALARM_MIRROR_DEFAULT_ON`), no password until one is set (any user name); both saved in NVS and set over the bench console (`pig mirror ...`).
 - **BLE NUS Client:** Connects to Blowfang's Nordic UART Service (`6E400001-...`). See [docs/BLE_PROTOCOL.md](docs/BLE_PROTOCOL.md).
 - **Radio Relay (`blowfang/`):** The UV-5R Mini's NUS-to-70 cm relay module and the K6's alert receiver, built inside a [blowfang](https://github.com/baitisj/blowfang) checkout. See [docs/RADIO_RELAY.md](docs/RADIO_RELAY.md).
 
@@ -79,6 +80,9 @@ The console UART (115200 baud, the board's USB serial) takes these lines, ended 
   (signal, channel, open or not, saved). `pig show` also prints a `wifi:` line (state, network,
   IP, signal, saved count) and a `clock:` line (local time, zone, synced). There is no join command:
   passwords are typed on the touchscreen only, so they never pass through bench logs
+- `pig mirror`: the screen mirror's state (on/off, password set or not, its address, viewers);
+  `pig mirror on` / `pig mirror off` turn it on or off, `pig mirror pass WORD` sets the password the
+  browser asks for and `pig mirror nopass` removes it (all saved)
 - `pig state`: sends the current state once over Bluetooth only (ALERT, FAULT, or CLEAR with the
   last reading), for a K6 that missed a CLEAR
 

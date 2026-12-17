@@ -13,6 +13,9 @@
      pig show             (also Wi-Fi: state, network, IP, signal; and the clock: time, zone, synced)
      pig wifi on|off      the Wi-Fi switch (saved in NVS, as the touchscreen's)
      pig wifi scan        scan and list the networks nearby (names, signal, saved)
+     pig mirror           the web screen mirror: on/off, password set or not, its address
+     pig mirror on|off    turn the mirror on or off (saved)
+     pig mirror pass WORD the password the browser asks for (saved); pig mirror nopass: none
      pig state            send the current state once over Bluetooth (ALERT, FAULT, or CLEAR with
                           the last reading, and BATT LOW while the battery is low), for a receiver
                           that missed a CLEAR
@@ -36,6 +39,7 @@
 #include "net_time.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "screen_mirror.h"
 #include "sdkconfig.h"
 #include "ui_main.h"
 #include "wifi_manager.h"
@@ -100,6 +104,7 @@ static void wifi_scan_list(void)
         ESP_LOGI(TAG, "  %4d dBm ch%-2u %s%s%s", (int)ap[i].rssi, (unsigned)ap[i].channel, ap[i].ssid,
                  ap[i].secure ? "" : " (open)", ap[i].saved ? " [saved]" : "");
     }
+    screen_mirror_log_status();
 }
 
 static void find_list(void)
@@ -137,6 +142,8 @@ static void handle(const char *ln)
     } else if (strcmp(ln, "pig find on") == 0 || strcmp(ln, "pig find off") == 0) {
         ble_bms_discover(ln[10] == 'n', false);
         ESP_LOGI(TAG, "%s", ln);
+    } else if (strcmp(ln, "pig mirror") == 0 || strncmp(ln, "pig mirror ", 11) == 0) {
+        screen_mirror_console(ln + 10);
     } else if (strcmp(ln, "pig state") == 0) {
         alert_manager_send_state();
     } else if (strncmp(ln, "pig thresh ", 11) == 0) {
@@ -213,7 +220,7 @@ void bench_console_start(void)
         return;
     }
     xTaskCreate(console_task, "bench_con", 6144, NULL, 2, NULL);
-    ESP_LOGI(TAG, "bench console on UART%d: pig show, pig thresh C, pig batt PCT, pig battv V, pig wifi on|off|scan, pig state, pig find", CON_UART);
+    ESP_LOGI(TAG, "bench console on UART%d: pig show, pig thresh C, pig batt PCT, pig battv V, pig wifi on|off|scan, pig state, pig find, pig mirror", CON_UART);
 }
 #else
 void bench_console_start(void)

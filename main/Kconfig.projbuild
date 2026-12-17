@@ -281,4 +281,19 @@ menu "PigAlarm Configuration"
                 BATT OK goes out once the charge is back above threshold + this.
     endmenu
 
+    menu "Screen mirror (web page on the Wi-Fi)"
+        config PIGALARM_MIRROR_DEFAULT_ON
+            bool "Mirror on until turned off in Settings"
+            default y
+            help
+                The screen and touches in a web browser at http://P4-ADDRESS/. Settings (or the
+                bench console's "pig mirror on|off") turns it on or off and saves the choice; this
+                is only the first boot's choice. No password until one is set.
+
+        config PIGALARM_MIRROR_PORT
+            int "Web server port"
+            default 80
+            range 1 65535
+    endmenu
+
 endmenu
