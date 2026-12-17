@@ -15,23 +15,37 @@ menu "PigAlarm Configuration"
     endmenu
 
     menu "ntfy Notification Settings"
+        config PIGALARM_NTFY_ENABLE
+            bool "Send alerts to phones over ntfy by default"
+            default y
+            help
+                Default for the PHONE ALERTS switch (Settings, then PHONE ALERTS; saved in NVS).
+                The same alerts that go to the K6 (low temperature, sensor fault, cleared, test,
+                repeater battery low and OK) are published to the ntfy topic whenever Wi-Fi is up,
+                and held (up to 16) while it is down.
+
         config PIGALARM_NTFY_SERVER_URL
             string "ntfy Server Base URL"
             default "https://ntfy.sh"
             help
-                Base URL of the ntfy server (no trailing slash), e.g. https://ntfy.sh or your self-hosted instance.
+                Default server (no trailing slash), e.g. https://ntfy.sh or your self-hosted
+                instance. Changed on the PHONE ALERTS screen and saved in NVS.
 
         config PIGALARM_NTFY_TOPIC
-            string "ntfy Topic"
-            default "pigalarm-change-me"
+            string "ntfy Topic (empty: a random one on first boot)"
+            default ""
             help
-                Topic name subscribed to by your mobile phones. Use a hard-to-guess topic name or configure an access token.
+                Leave empty: on first boot the P4 makes up a hard-to-guess topic
+                ("pigalarm-" and 16 random characters), saves it, and shows it as a QR code on the
+                PHONE ALERTS screen for phones to subscribe. Anyone who knows a topic on ntfy.sh can
+                read it, and this repository is public: never put the real topic here.
 
         config PIGALARM_NTFY_TOKEN
             string "ntfy Bearer Token (optional)"
             default ""
             help
-                Optional Bearer token (tk_...) if your ntfy topic requires authentication. Leave empty if unauthenticated.
+                Optional access token (tk_...) for a server or topic that needs one. Leave empty
+                here (the repository is public) and enter it on the PHONE ALERTS screen.
     endmenu
 
     menu "BME280 Sensor Settings"

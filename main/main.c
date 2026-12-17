@@ -9,6 +9,7 @@
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "ntfy_client.h"
 #include "sdkconfig.h"
 #include "ui_main.h"
 #include "wifi_manager.h"
@@ -65,6 +66,11 @@ void app_main(void)
 
     /* 4. Bring up Wi-Fi 6 (ESP-Hosted over ESP32-C6) and BLE NUS client */
     ESP_ERROR_CHECK(wifi_manager_init());
+    /* phone alerts: queued, sent whenever Wi-Fi is up */
+    esp_err_t ntfy_err = ntfy_client_init();
+    if (ntfy_err != ESP_OK) {
+        ESP_LOGW(TAG, "ntfy init: %s (no phone alerts)", esp_err_to_name(ntfy_err));
+    }
     ble_nus_client_set_ready_cb(alert_manager_on_link_ready);
     ble_bms_set_cb(alert_manager_process_battery);
     esp_err_t ble_err = ble_nus_client_init();

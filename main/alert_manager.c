@@ -136,8 +136,9 @@ static void alert_dispatch_task(void *arg)
         char ble_cmd[96] = {0};
         char ntfy_title[80] = {0};
         char ntfy_body[192] = {0};
-        const char *ntfy_tags = "thermometer";
+        const char *ntfy_tags = "pig";
         int ntfy_priority = 4;
+        ntfy_key_t ntfy_key = NTFY_KEY_NONE;
 
         switch (job.kind) {
         case DISPATCH_LOW_TEMP:
@@ -149,7 +150,8 @@ static void alert_dispatch_task(void *arg)
                      "Temperature %.1f C (%.1f F) is below threshold %.1f C (%.1f F).",
                      job.temp_c, c_to_f(job.temp_c),
                      job.threshold_c, c_to_f(job.threshold_c));
-            ntfy_tags = "rotating_light,snowflake";
+            ntfy_tags = "pig,rotating_light,snowflake";
+            ntfy_key = NTFY_KEY_TEMP;
             ntfy_priority = 5; /* urgent */
             break;
 
@@ -159,7 +161,8 @@ static void alert_dispatch_task(void *arg)
                      job.is_realert ? "[RE-ALERT] " : "");
             snprintf(ntfy_body, sizeof(ntfy_body),
                      "BME280 temperature sensor is not responding on I2C bus. Check wiring immediately.");
-            ntfy_tags = "warning,electric_plug";
+            ntfy_tags = "pig,warning,electric_plug";
+            ntfy_key = NTFY_KEY_FAULT;
             ntfy_priority = 5; /* urgent */
             break;
 
@@ -169,7 +172,8 @@ static void alert_dispatch_task(void *arg)
             snprintf(ntfy_body, sizeof(ntfy_body),
                      "Sensor healthy and temperature recovered to %.1f C (%.1f F).",
                      job.temp_c, c_to_f(job.temp_c));
-            ntfy_tags = "white_check_mark";
+            ntfy_tags = "pig,white_check_mark";
+            ntfy_key = NTFY_KEY_TEMP;
             ntfy_priority = 3; /* default */
             break;
 
@@ -180,7 +184,8 @@ static void alert_dispatch_task(void *arg)
                      "Manual test triggered from touchscreen. Current temp: %.1f C (%.1f F), threshold: %.1f C (%.1f F).",
                      job.temp_c, c_to_f(job.temp_c),
                      job.threshold_c, c_to_f(job.threshold_c));
-            ntfy_tags = "radio,bell";
+            ntfy_tags = "pig,radio,bell";
+            ntfy_key = NTFY_KEY_TEST;
             ntfy_priority = 4; /* high */
             break;
 
@@ -193,7 +198,8 @@ static void alert_dispatch_task(void *arg)
                      "Repeater battery at %u.%02u V, %u%% by its BMS; the alarm is set at %u.%02u V / %u%%.",
                      job.batt_cv / 100u, job.batt_cv % 100u, job.batt_soc, job.batt_lim.min_cv / 100u,
                      job.batt_lim.min_cv % 100u, job.batt_lim.min_pct);
-            ntfy_tags = "battery,warning";
+            ntfy_tags = "pig,battery,warning";
+            ntfy_key = NTFY_KEY_BATT;
             ntfy_priority = 4; /* high */
             break;
 
@@ -203,7 +209,8 @@ static void alert_dispatch_task(void *arg)
             snprintf(ntfy_title, sizeof(ntfy_title), "PigAlarm: Repeater battery OK");
             snprintf(ntfy_body, sizeof(ntfy_body), "Repeater battery back to %u%% (%u.%02u V).",
                      job.batt_soc, job.batt_cv / 100u, job.batt_cv % 100u);
-            ntfy_tags = "battery,white_check_mark";
+            ntfy_tags = "pig,battery,white_check_mark";
+            ntfy_key = NTFY_KEY_BATT;
             ntfy_priority = 3;
             break;
 
@@ -220,9 +227,11 @@ static void alert_dispatch_task(void *arg)
         if (job.ble_only) {
             continue;
         }
-        esp_err_t ntfy_err = ntfy_client_send(ntfy_title, ntfy_body, ntfy_priority, ntfy_tags);
-        if (ntfy_err != ESP_OK) {
-            ESP_LOGW(TAG, "ntfy send failed (%s)", esp_err_to_name(ntfy_err));
+        /* queued: goes out as soon as Wi-Fi is up (ntfy_client.c), held while it is down */
+        esp_err_t ntfy_err = ntfy_client_publish(ntfy_key, job.is_realert, ntfy_priority, ntfy_tags, ntfy_title,
+                                                 ntfy_body);
+        if (ntfy_err != ESP_OK && ntfy_err != ESP_ERR_INVALID_STATE) {
+            ESP_LOGW(TAG, "ntfy queue failed (%s)", esp_err_to_name(ntfy_err));
         }
     }
 }

@@ -11,6 +11,7 @@
 #include "lvgl.h"
 #include "ui_battery.h"
 #include "ui_icons.h"
+#include "ui_ntfy.h"
 #include "wifi_manager.h"
 
 /* Palette */
@@ -167,6 +168,7 @@ static void settings_close(void)
     if (s_settings) {
         lv_obj_add_flag(s_settings, LV_OBJ_FLAG_HIDDEN);
     }
+    ui_ntfy_show(false);
 }
 
 static void saver_wake(const char *why)
@@ -824,12 +826,22 @@ static void settings_create(lv_obj_t *scr)
     lv_obj_align(sub_bv, LV_ALIGN_TOP_LEFT, 0, 36);
     s_btnm_battv = create_choice(card_bv, BATTV_MAP, 170, on_battv_choice);
 
+    /* Phone alerts (ntfy): their own screen */
+    lv_obj_t *card_n = create_card(s_settings, 24, 1830, 672, 150);
+    create_card_title(card_n, "PHONE ALERTS (ntfy)");
+    lv_obj_t *sub_n = lv_label_create(card_n);
+    lv_label_set_text(sub_n, "The K6's alarms on phones,\nover Wi-Fi.");
+    lv_obj_set_style_text_font(sub_n, &lv_font_montserrat_18, 0);
+    lv_obj_set_style_text_color(sub_n, COL_MUTED, 0);
+    lv_obj_align(sub_n, LV_ALIGN_TOP_LEFT, 0, 36);
+    lv_obj_align(ui_ntfy_add_button(card_n), LV_ALIGN_RIGHT_MID, 0, 0);
+
     s_lbl_settings_note = lv_label_create(s_settings);
     lv_label_set_text(s_lbl_settings_note, "");
     lv_obj_set_style_text_font(s_lbl_settings_note, &lv_font_montserrat_18, 0);
     lv_obj_set_style_text_color(s_lbl_settings_note, COL_MUTED, 0);
     lv_obj_set_style_text_align(s_lbl_settings_note, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_align(s_lbl_settings_note, LV_ALIGN_TOP_MID, 0, 1830);
+    lv_obj_align(s_lbl_settings_note, LV_ALIGN_TOP_MID, 0, 2000);
 }
 
 void ui_main_init(void)
@@ -1045,6 +1057,7 @@ void ui_main_init(void)
     lv_obj_center(lbl_settings);
 
     settings_create(scr);
+    ui_ntfy_create(scr);        /* PHONE ALERTS, opened from Settings */
 
     /* The screen saver's black layer, above everything, catching the waking tap */
     s_saver_layer = lv_obj_create(lv_layer_top());

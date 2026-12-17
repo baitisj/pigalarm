@@ -8,6 +8,7 @@ idf_component_register(
         alert_manager.c
         wifi_manager.c
         ntfy_client.c
+        ntfy_msg.c
         ble_bms.c
         ble_nus_client.c
         bms_eco.c
@@ -15,6 +16,7 @@ idf_component_register(
         ui_battery.c
         ui_icons.c
         ui_main.c
+        ui_ntfy.c
     INCLUDE_DIRS "."
     REQUIRES
         nvs_flash

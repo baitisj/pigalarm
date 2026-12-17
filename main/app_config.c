@@ -1,6 +1,10 @@
 #include "app_config.h"
 
+#include <stdio.h>
+#include <string.h>
+
 #include "esp_log.h"
+#include "esp_random.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "nvs.h"
@@ -17,6 +21,10 @@ static const char *KEY_BOOTS = "boots";
 static const char *KEY_REALERT = "realert_s";
 static const char *KEY_BATT_LOW = "batt_low";
 static const char *KEY_BATT_LOW_CV = "batt_low_cv";
+static const char *KEY_NTFY_ON = "ntfy_on";
+static const char *KEY_NTFY_URL = "ntfy_url";
+static const char *KEY_NTFY_TOPIC = "ntfy_topic";
+static const char *KEY_NTFY_TOKEN = "ntfy_tok";
 
 static SemaphoreHandle_t s_lock = NULL;
 static pigalarm_settings_t s_settings = {
@@ -34,6 +42,41 @@ static pigalarm_settings_t s_settings = {
     .batt_low_cv = CONFIG_PIGALARM_BATT_LOW_CV,
     .boot_count = 0,
 };
+
+static pigalarm_ntfy_settings_t s_ntfy = {
+    .enabled = CONFIG_PIGALARM_NTFY_ENABLE,
+    .url = CONFIG_PIGALARM_NTFY_SERVER_URL,
+    .topic = CONFIG_PIGALARM_NTFY_TOPIC,
+    .token = CONFIG_PIGALARM_NTFY_TOKEN,
+};
+
+static void lock(void)
+{
+    if (s_lock) {
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+    }
+}
+
+static void unlock(void)
+{
+    if (s_lock) {
+        xSemaphoreGive(s_lock);
+    }
+}
+
+static esp_err_t save_str(const char *key, const char *v)
+{
+    nvs_handle_t nvs;
+    esp_err_t err = nvs_open(NVS_NAMESPACE, NVS_READWRITE, &nvs);
+    if (err == ESP_OK) {
+        err = nvs_set_str(nvs, key, v);
+        if (err == ESP_OK) {
+            err = nvs_commit(nvs);
+        }
+        nvs_close(nvs);
+    }
+    return err;
+}
 
 /* Write one value and commit, under the settings' own namespace */
 static esp_err_t save_u8(const char *key, uint8_t v)
@@ -98,6 +141,24 @@ esp_err_t app_config_init(void)
             (val_u16 == 0 || (val_u16 >= PIGALARM_BATT_LOW_MIN_CV && val_u16 <= PIGALARM_BATT_LOW_MAX_CV))) {
             s_settings.batt_low_cv = val_u16;
         }
+        if (nvs_get_u8(nvs, KEY_NTFY_ON, &val_u8) == ESP_OK) {
+            s_ntfy.enabled = val_u8 != 0;
+        }
+        {
+            char buf[NTFY_TOKEN_MAX > NTFY_URL_MAX ? NTFY_TOKEN_MAX : NTFY_URL_MAX];
+            size_t len = sizeof(buf);
+            if (nvs_get_str(nvs, KEY_NTFY_URL, buf, &len) == ESP_OK && ntfy_url_valid(buf)) {
+                snprintf(s_ntfy.url, sizeof(s_ntfy.url), "%s", buf);
+            }
+            len = sizeof(buf);
+            if (nvs_get_str(nvs, KEY_NTFY_TOPIC, buf, &len) == ESP_OK && ntfy_topic_valid(buf)) {
+                snprintf(s_ntfy.topic, sizeof(s_ntfy.topic), "%s", buf);
+            }
+            len = sizeof(buf);
+            if (nvs_get_str(nvs, KEY_NTFY_TOKEN, buf, &len) == ESP_OK) {
+                snprintf(s_ntfy.token, sizeof(s_ntfy.token), "%s", buf);
+            }
+        }
         uint32_t val_u32 = 0;
         if (nvs_get_u32(nvs, KEY_BOOTS, &val_u32) == ESP_OK) {
             s_settings.boot_count = val_u32;
@@ -115,6 +176,21 @@ esp_err_t app_config_init(void)
         }
         nvs_close(nvs);
     }
+
+    /* No topic yet (first boot, and none set at build time): make one up, hard to guess, so only
+     * the phones that scan it from the ntfy screen get the alerts. The repository is public, so
+     * the real topic is never in it. */
+    ntfy_url_normalize(s_ntfy.url);
+    if (!ntfy_url_valid(s_ntfy.url)) {
+        snprintf(s_ntfy.url, sizeof(s_ntfy.url), "https://ntfy.sh");
+    }
+    if (!ntfy_topic_valid(s_ntfy.topic)) {
+        app_config_new_ntfy_topic(NULL, 0);
+    }
+    char masked[40];
+    ntfy_topic_masked(masked, sizeof(masked), s_ntfy.topic);
+    ESP_LOGI(TAG, "Phone alerts (ntfy): %s, %s topic %s, token %s", s_ntfy.enabled ? "on" : "off", s_ntfy.url,
+             masked, s_ntfy.token[0] ? "set" : "none");
 
     ESP_LOGI(TAG, "Loaded settings: boot=%lu (%s), threshold=%.1f C, hysteresis=%.1f C, realert=%lu s, "
              "unit=%s, screen saver=%u s, brightness=%u%%, battery alarm=%u%% / %u.%02u V",
@@ -308,5 +384,90 @@ esp_err_t app_config_set_batt_low_cv(uint16_t cv)
         nvs_close(nvs);
     }
     ESP_LOGI(TAG, "Saved battery voltage alarm: %u.%02u V (err=%s)", cv / 100u, cv % 100u, esp_err_to_name(err));
+    return err;
+}
+
+void app_config_get_ntfy(pigalarm_ntfy_settings_t *out)
+{
+    if (!out) {
+        return;
+    }
+    lock();
+    *out = s_ntfy;
+    unlock();
+}
+
+esp_err_t app_config_set_ntfy_enabled(bool enabled)
+{
+    lock();
+    s_ntfy.enabled = enabled;
+    unlock();
+    esp_err_t err = save_u8(KEY_NTFY_ON, enabled ? 1 : 0);
+    ESP_LOGI(TAG, "Saved phone alerts: %s (err=%s)", enabled ? "on" : "off", esp_err_to_name(err));
+    return err;
+}
+
+esp_err_t app_config_set_ntfy_url(const char *url)
+{
+    char u[NTFY_URL_MAX];
+    if (!url || strlen(url) >= sizeof(u)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    snprintf(u, sizeof(u), "%s", url);
+    ntfy_url_normalize(u);
+    if (!ntfy_url_valid(u)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    lock();
+    snprintf(s_ntfy.url, sizeof(s_ntfy.url), "%s", u);
+    unlock();
+    esp_err_t err = save_str(KEY_NTFY_URL, u);
+    ESP_LOGI(TAG, "Saved ntfy server: %s (err=%s)", u, esp_err_to_name(err));
+    return err;
+}
+
+esp_err_t app_config_set_ntfy_topic(const char *topic)
+{
+    if (!ntfy_topic_valid(topic)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    lock();
+    snprintf(s_ntfy.topic, sizeof(s_ntfy.topic), "%s", topic);
+    unlock();
+    esp_err_t err = save_str(KEY_NTFY_TOPIC, topic);
+    char masked[40];
+    ntfy_topic_masked(masked, sizeof(masked), topic);
+    ESP_LOGI(TAG, "Saved ntfy topic: %s (err=%s)", masked, esp_err_to_name(err));
+    return err;
+}
+
+esp_err_t app_config_set_ntfy_token(const char *token)
+{
+    if (!token || strlen(token) >= NTFY_TOKEN_MAX) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    for (const char *p = token; *p; p++) {
+        if (*p <= ' ' || *p >= 0x7F || *p == '"' || *p == '\\') {
+            return ESP_ERR_INVALID_ARG;
+        }
+    }
+    lock();
+    snprintf(s_ntfy.token, sizeof(s_ntfy.token), "%s", token);
+    unlock();
+    esp_err_t err = save_str(KEY_NTFY_TOKEN, token);
+    ESP_LOGI(TAG, "Saved ntfy token: %s (err=%s)", token[0] ? "set" : "cleared", esp_err_to_name(err));
+    return err;
+}
+
+esp_err_t app_config_new_ntfy_topic(char *out, size_t size)
+{
+    uint8_t rnd[16];
+    char topic[NTFY_TOPIC_MAX];
+    esp_fill_random(rnd, sizeof(rnd));
+    ntfy_topic_make(topic, sizeof(topic), rnd, sizeof(rnd));
+    esp_err_t err = app_config_set_ntfy_topic(topic);
+    if (out && size) {
+        snprintf(out, size, "%s", topic);
+    }
     return err;
 }
