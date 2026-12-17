@@ -145,18 +145,21 @@ esp_err_t app_config_init(void)
             s_ntfy.enabled = val_u8 != 0;
         }
         {
-            char buf[NTFY_TOKEN_MAX > NTFY_URL_MAX ? NTFY_TOKEN_MAX : NTFY_URL_MAX];
-            size_t len = sizeof(buf);
-            if (nvs_get_str(nvs, KEY_NTFY_URL, buf, &len) == ESP_OK && ntfy_url_valid(buf)) {
-                snprintf(s_ntfy.url, sizeof(s_ntfy.url), "%s", buf);
+            /* each read into a buffer of the field's own size: a longer stored value is refused */
+            char url[NTFY_URL_MAX];
+            char topic[NTFY_TOPIC_MAX];
+            char token[NTFY_TOKEN_MAX];
+            size_t len = sizeof(url);
+            if (nvs_get_str(nvs, KEY_NTFY_URL, url, &len) == ESP_OK && ntfy_url_valid(url)) {
+                memcpy(s_ntfy.url, url, sizeof(url));
             }
-            len = sizeof(buf);
-            if (nvs_get_str(nvs, KEY_NTFY_TOPIC, buf, &len) == ESP_OK && ntfy_topic_valid(buf)) {
-                snprintf(s_ntfy.topic, sizeof(s_ntfy.topic), "%s", buf);
+            len = sizeof(topic);
+            if (nvs_get_str(nvs, KEY_NTFY_TOPIC, topic, &len) == ESP_OK && ntfy_topic_valid(topic)) {
+                memcpy(s_ntfy.topic, topic, sizeof(topic));
             }
-            len = sizeof(buf);
-            if (nvs_get_str(nvs, KEY_NTFY_TOKEN, buf, &len) == ESP_OK) {
-                snprintf(s_ntfy.token, sizeof(s_ntfy.token), "%s", buf);
+            len = sizeof(token);
+            if (nvs_get_str(nvs, KEY_NTFY_TOKEN, token, &len) == ESP_OK) {
+                memcpy(s_ntfy.token, token, sizeof(token));
             }
         }
         uint32_t val_u32 = 0;
