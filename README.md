@@ -17,6 +17,7 @@ Internally, all measurements, thresholds, trend buffers, NVS storage, and BLE co
 - **720 × 1280 LVGL v9 Dashboard:** Live status badges (`Wi-Fi`, `BLE HT`, `BME280`), large temperature/humidity/pressure card, rolling 120-sample trend chart with threshold line, `-`/`+` threshold controls, lower-left Eagle/Globe unit toggle, and lower-right **Settings** button.
 - **Settings Screen:** Backlight brightness (10-100 %), screen saver (1, 2, 5 or 10 min, or never; default 2 min), °C/°F, and how often an active alarm repeats (30 s to 20 min; default 15 min). Each change is saved in NVS at once and kept through restarts and firmware updates (the `nvs` partition sits after the app, outside the merged image). Defaults: `CONFIG_PIGALARM_BRIGHTNESS_PCT`, `CONFIG_PIGALARM_SCREENSAVER_SEC`, `CONFIG_PIGALARM_DEFAULT_UNIT_FREEDOM`. The boot log's `Loaded settings:` line shows them with a boot counter.
 - **Screen Saver:** After the idle time the backlight turns off and the screen goes black. A tap wakes it and doesn't press the button under your finger. An active, unsilenced alarm or any new alert wakes the screen and keeps it on.
+- **Screen Mirror (web):** The screen in a web browser on the same Wi-Fi, at `http://P4-ADDRESS/` (the boot log prints it), with taps and drags sent back as touches. The page polls the screen as changed 40 × 40 tiles of run-length-coded RGB565 ([main/mirror_codec.h](main/mirror_codec.h)), copied from LVGL's flush into a 1.8 MB PSRAM shadow frame only while someone watches (nothing is copied 30 s after the last viewer leaves). On by default (`CONFIG_PIGALARM_MIRROR_DEFAULT_ON`), no password until one is set (any user name); both saved in NVS and set over the bench console (`pig mirror ...`).
 - **BLE NUS Client:** Connects to Blowfang's Nordic UART Service (`6E400001-...`). See [docs/BLE_PROTOCOL.md](docs/BLE_PROTOCOL.md).
 - **Radio Relay (`blowfang/`):** The UV-5R Mini's NUS-to-70 cm relay module and the K6's alert receiver, built inside a [blowfang](https://github.com/baitisj/blowfang) checkout. See [docs/RADIO_RELAY.md](docs/RADIO_RELAY.md).
 
@@ -73,6 +74,9 @@ The console UART (115200 baud, the board's USB serial) takes three lines, ended 
   time, brightness and unit. An active, unsilenced alarm keeps the screen on and its idle time at 0
 - `pig thresh C`: sets the alarm threshold in degrees C (-40.0 to 60.0), e.g. `pig thresh 12.5`,
   saved like a change from the touchscreen
+- `pig mirror`: the screen mirror's state (on/off, password set or not, its address, viewers);
+  `pig mirror on` / `pig mirror off` turn it on or off, `pig mirror pass WORD` sets the password the
+  browser asks for and `pig mirror nopass` removes it (all saved)
 - `pig state`: sends the current state once over Bluetooth only (ALERT, FAULT, or CLEAR with the
   last reading), for a K6 that missed a CLEAR
 
