@@ -19,6 +19,9 @@
                           Bench jobs sit on a public branch: set a real topic or token on the
                           touchscreen, not through a bench job
      pig ntfy token T     the access token, "pig ntfy token -" clears it (never printed)
+     pig mirror           the web screen mirror: on/off, password set or not, its address
+     pig mirror on|off    turn the mirror on or off (saved)
+     pig mirror pass WORD the password the browser asks for (saved); pig mirror nopass: none
      pig state            send the current state once over Bluetooth (ALERT, FAULT, or CLEAR with
                           the last reading, and BATT LOW while the battery is low), for a receiver
                           that missed a CLEAR
@@ -43,6 +46,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "ntfy_client.h"
+#include "screen_mirror.h"
 #include "sdkconfig.h"
 #include "ui_main.h"
 
@@ -84,6 +88,7 @@ static void show(void)
              (unsigned)cfg.screensaver_s, (unsigned)cfg.brightness_pct,
              cfg.unit_mode == UNIT_MODE_FREEDOM ? "F" : "C");
     ntfy_show();
+    screen_mirror_log_status();
 }
 
 static void ntfy_show(void)
@@ -176,6 +181,8 @@ static void handle(const char *ln)
     } else if (strcmp(ln, "pig find on") == 0 || strcmp(ln, "pig find off") == 0) {
         ble_bms_discover(ln[10] == 'n', false);
         ESP_LOGI(TAG, "%s", ln);
+    } else if (strcmp(ln, "pig mirror") == 0 || strncmp(ln, "pig mirror ", 11) == 0) {
+        screen_mirror_console(ln + 10);
     } else if (strcmp(ln, "pig state") == 0) {
         alert_manager_send_state();
     } else if (strncmp(ln, "pig thresh ", 11) == 0) {
@@ -252,8 +259,8 @@ void bench_console_start(void)
         return;
     }
     xTaskCreate(console_task, "bench_con", 4096, NULL, 2, NULL);
-    ESP_LOGI(TAG, "bench console on UART%d: pig show, pig thresh C, pig batt PCT, pig battv V, pig ntfy, pig state, pig find",
-             CON_UART);
+    ESP_LOGI(TAG, "bench console on UART%d: pig show, pig thresh C, pig batt PCT, pig battv V, pig ntfy, pig state, "
+             "pig find, pig mirror", CON_UART);
 }
 #else
 void bench_console_start(void)
