@@ -10,12 +10,14 @@
  * (CONFIG_PIGALARM_BMS_ADDR), from the scan that ble_nus_client.c runs for both.
  *
  * Read only: the JBD read request, or the BMC handshake, battery and status read requests, are
- * the only things written to the battery.
+ * the only things written to the battery. A battery picked on the FIND BATTERIES screen (saved in
+ * NVS, main/app_config.h) takes the place of the one the build names.
  */
 
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "bms_disc.h"
 #include "bms_jbd.h"
 #include "sdkconfig.h"
 
@@ -51,14 +53,30 @@ void ble_bms_get_status(ble_bms_status_t *out);
 /* The pack voltage of the last good polls, 1/100 V, oldest first, into cv[max]: how many. */
 size_t ble_bms_get_trend(uint16_t *cv, size_t max);
 
+/*
+ * The battery finder (the FIND BATTERIES screen), from any task. While it is on, the P4 scans
+ * continuously (beside the Mini's link and the watched battery's polls), lists every device that
+ * looks like a battery's BMS (all_devices: every named device too) and reads each battery's
+ * charge once a minute (connect, ask, hang up: read only, the same requests as a poll).
+ */
+void ble_bms_discover(bool on, bool all_devices);
+bool ble_bms_discovering(void);
+
+/* A copy of the finder's list into out[max]: how many. now_ms: the list's clock (for ages);
+ * watched: the index of the battery being watched, or -1. */
+size_t ble_bms_discover_get(bms_disc_entry_t *out, size_t max, uint32_t *now_ms, int *watched);
+
+/* Watch this battery from now on (saved in NVS; its readings start over), from any task. */
+void ble_bms_use(const uint8_t addr[6], uint8_t addr_type, const char *label);
+
 #if CONFIG_PIGALARM_BLE_ENABLE && CONFIG_BT_NIMBLE_ENABLED
 /* For ble_nus_client.c, which owns the scan and the connect procedure (host task only): */
 struct ble_gap_disc_desc;
 struct ble_hs_adv_fields;
 void ble_bms_start(void);                   /* after NimBLE syncs: arm the first poll */
 void ble_bms_on_adv(const struct ble_gap_disc_desc *disc, const struct ble_hs_adv_fields *fields);
-bool ble_bms_wants_scan(void);              /* a poll is due and the battery's address is unknown */
-bool ble_bms_wants_connect(void);           /* a poll is due and the address is known */
+bool ble_bms_wants_scan(void);              /* a poll is due and the battery's address is unknown, or the finder is on */
+bool ble_bms_wants_connect(void);           /* a poll is due and the address is known, or the finder has a battery to read */
 int ble_bms_connect(uint8_t own_addr_type); /* start the connection (no scan may be running) */
 #endif
 
