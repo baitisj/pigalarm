@@ -3,7 +3,8 @@
    How the screen gets out: LVGL sends LV_EVENT_FLUSH_START before each rendered area goes to the
    panel; the area's pixels are then in the display's active draw buffer. A display event callback
    copies them into a shadow frame in PSRAM (720 x 1280 RGB565, 1.8 MB) and stamps the 40 x 40
-   tiles they touch with a sequence number. The page asks for the tiles newer than the last
+   tiles whose pixels actually changed with a sequence number (LVGL redraws everything invalidated,
+   and the dashboard re-sets its labels every second, so most flushes change nothing). The page asks for the tiles newer than the last
    sequence it saw, so an unchanged screen costs a 22-byte answer.
 
    Cost when nobody watches: nothing is copied. Capture starts on the first request (the whole
@@ -273,9 +274,11 @@ static void on_flush_start(lv_event_t *e)
         src += (size_t)(cy1 - y1) * buf->header.stride + (size_t)(cx1 - x1) * 2u;
     }
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    mirror_copy_area(s_shadow, s_grid.w, src, buf->header.stride, area_local, cx1, cy1, cx2, cy2);
-    s_seq++;
-    mirror_grid_mark(&s_grid, s_tile_seq, cx1, cy1, cx2, cy2, s_seq);
+    /* only tiles whose pixels changed: most flushes repeat what's there (labels re-set each second) */
+    if (mirror_copy_area_diff(s_shadow, &s_grid, s_tile_seq, s_seq + 1, src, buf->header.stride, area_local,
+                              cx1, cy1, cx2, cy2)) {
+        s_seq++;
+    }
     xSemaphoreGive(s_lock);
 }
 

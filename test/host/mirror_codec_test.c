@@ -167,6 +167,42 @@ int main(void)
               "whole-screen buffer: only the area, at screen coordinates");
     }
 
+    /* copying only the tiles that changed */
+    {
+        static uint16_t shadow[100 * 50];
+        static uint16_t frame[100 * 50];
+        static uint32_t ts[6];
+        mirror_grid_t g3;
+        mirror_grid_init(&g3, 100, 50, 40, 40);            /* 3 x 2 tiles, ragged */
+        memset(shadow, 0, sizeof shadow);
+        memset(ts, 0, sizeof ts);
+        for (int i = 0; i < 100 * 50; i++) {
+            frame[i] = 0;
+        }
+        check(mirror_copy_area_diff(shadow, &g3, ts, 1, (const uint8_t *)frame, 200, 0, 0, 0, 99, 49) == 0 &&
+                  ts[0] == 0 && ts[5] == 0,
+              "a whole-screen flush of the same pixels: no tile changes");
+        frame[45 * 100 + 95] = 0xBEEF;                     /* in the last, ragged tile */
+        frame[2 * 100 + 41] = 0x1234;                      /* in tile 1 */
+        check(mirror_copy_area_diff(shadow, &g3, ts, 2, (const uint8_t *)frame, 200, 0, 0, 0, 99, 49) == 2 &&
+                  ts[1] == 2 && ts[5] == 2 && ts[0] == 0 && ts[4] == 0,
+              "two pixels in two tiles: only those tiles stamped");
+        check(shadow[45 * 100 + 95] == 0xBEEF && shadow[2 * 100 + 41] == 0x1234, "and their pixels copied");
+        /* a partial buffer straddling tiles 0 and 1: changed only on the tile 0 side */
+        uint16_t part[4 * 3];
+        for (int r = 0; r < 3; r++) {
+            for (int c = 0; c < 4; c++) {
+                part[r * 4 + c] = shadow[(10 + r) * 100 + 38 + c];
+            }
+        }
+        part[1 * 4 + 1] = 0x7777;                          /* (39, 11): tile 0 */
+        check(mirror_copy_area_diff(shadow, &g3, ts, 3, (const uint8_t *)part, 8, 1, 38, 10, 41, 12) == 1 &&
+                  ts[0] == 3 && ts[1] == 2 && shadow[11 * 100 + 39] == 0x7777,
+              "partial buffer across two tiles: only the tile that differs");
+        check(mirror_copy_area_diff(shadow, &g3, ts, 4, (const uint8_t *)part, 8, 1, 38, 10, 41, 12) == 0,
+              "the same partial buffer again: nothing");
+    }
+
     /* input lines from the page */
     {
         int p;

@@ -76,6 +76,14 @@ void mirror_put_tile_header(uint8_t *out, uint16_t index, uint32_t len);
 void mirror_copy_area(uint16_t *shadow, uint16_t w, const uint8_t *src, uint32_t src_stride,
                       int area_local, int32_t x1, int32_t y1, int32_t x2, int32_t y2);
 
+/* As mirror_copy_area, but tile by tile: only a tile whose pixels in the area differ from the
+   shadow is copied and stamped with seq. LVGL redraws whatever was invalidated, and the
+   dashboard re-sets its labels and chart every second with the same text, so most flushes
+   repeat the pixels already sent. Returns the number of tiles that changed. */
+unsigned mirror_copy_area_diff(uint16_t *shadow, const mirror_grid_t *g, uint32_t *tile_seq, uint32_t seq,
+                               const uint8_t *src, uint32_t src_stride, int area_local, int32_t x1,
+                               int32_t y1, int32_t x2, int32_t y2);
+
 /* Parse one line of input events from the page: "d X Y", "m X Y" or "u X Y" (down, move, up).
    Returns 1 with *pressed, *x, *y set, or 0 for anything else. Coordinates are clamped to the
    screen. */
