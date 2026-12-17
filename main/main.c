@@ -9,8 +9,10 @@
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "net_time.h"
 #include "screen_mirror.h"
 #include "sdkconfig.h"
+#include "trend_log.h"
 #include "ui_main.h"
 #include "wifi_manager.h"
 
@@ -25,8 +27,22 @@ static void sensor_poll_task(void *arg)
         bme280_reading_t reading;
         bme280_sensor_read(&reading);
         alert_manager_process_reading(&reading);
+        if (reading.valid) {
+            trend_log_add_temp(reading.temperature_c);     /* the dashboard's graph */
+        }
         vTaskDelay(delay_ticks);
     }
+}
+
+/* each battery poll: the alarm, and a new good read into the battery page's graph */
+static void on_battery(const ble_bms_status_t *status)
+{
+    static uint32_t seen_reads;
+    if (status->reads != seen_reads) {
+        seen_reads = status->reads;
+        trend_log_add_batt_cv(status->basic.voltage_cv);
+    }
+    alert_manager_process_battery(status);
 }
 
 void app_main(void)
@@ -65,10 +81,15 @@ void app_main(void)
     bsp_display_unlock();
 
     /* 4. Bring up Wi-Fi 6 (ESP-Hosted over ESP32-C6) and BLE NUS client */
-    ESP_ERROR_CHECK(wifi_manager_init());
-
+    /* (a Wi-Fi that won't start is shown on its page, not a reboot: the radio alarm needs none) */
+    esp_err_t wifi_err = wifi_manager_init();
+    if (wifi_err != ESP_OK) {
+        ESP_LOGW(TAG, "Wi-Fi init returned %s (continuing without it)", esp_err_to_name(wifi_err));
+    } else {
+        net_time_init();
+    }
     ble_nus_client_set_ready_cb(alert_manager_on_link_ready);
-    ble_bms_set_cb(alert_manager_process_battery);
+    ble_bms_set_cb(on_battery);
     esp_err_t ble_err = ble_nus_client_init();
     if (ble_err != ESP_OK) {
         ESP_LOGW(TAG, "BLE NUS init returned %s (continuing with Wi-Fi/ntfy)",

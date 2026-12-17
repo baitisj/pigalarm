@@ -7,6 +7,7 @@ idf_component_register(
         bme280_sensor.c
         alert_manager.c
         wifi_manager.c
+        net_time.c
         ntfy_client.c
         ble_bms.c
         ble_nus_client.c
@@ -15,10 +16,15 @@ idf_component_register(
         screen_mirror.c
         bms_eco.c
         bms_jbd.c
+        trend_log.c
         ui_battery.c
         ui_discover.c
         ui_icons.c
+        ui_kbd.c
         ui_main.c
+        ui_network.c
+        ui_time.c
+        ui_time_axis.c
     INCLUDE_DIRS "."
     EMBED_TXTFILES
         mirror_page.html
@@ -30,6 +36,7 @@ idf_component_register(
         esp_wifi
         esp_netif
         esp_event
+        lwip
         esp_http_client
         esp_http_server
         mbedtls
