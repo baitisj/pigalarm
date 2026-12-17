@@ -206,6 +206,15 @@ void ble_central_resume(void)
             return;
         }
     }
+    if (ble_bms_busy()) {
+        /* no scan while a battery link is being made or is up: on the P4's hosted controller
+         * a scan beside it starved the link (bench 12-17: polls and the finder's reads got no
+         * answer, or the link dropped, while the finder or the Mini's search scanned) */
+        if (ble_gap_disc_active()) {
+            ble_gap_disc_cancel();
+        }
+        return;
+    }
     bool want_scan = s_conn_handle == BLE_HS_CONN_HANDLE_NONE || ble_bms_wants_scan();
     if (want_scan) {
         ble_nus_start_scan();

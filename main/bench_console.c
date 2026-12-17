@@ -29,6 +29,8 @@
                           the last reading, and BATT LOW while the battery is low), for a receiver
                           that missed a CLEAR
      pig find on|off      the battery finder (as the FIND BATTERIES screen runs it), on or off
+     pig use BATT_xxxx    watch the battery with that label from now on, as USE on the screen
+                          does (the finder must have heard it)
      pig find             what the finder has heard: each device's label (BATT_ and the address's
                           last two bytes, not the whole address: bench logs get published), name,
                           signal and charge
@@ -190,7 +192,9 @@ static void find_list(void)
     uint32_t now;
     int watched;
     size_t n = ble_bms_discover_get(e, BMS_DISC_MAX, &now, &watched);
-    ESP_LOGI(TAG, "finder: %s, %u heard", ble_bms_discovering() ? "on" : "off", (unsigned)n);
+    char d[128];
+    ble_bms_describe(d, sizeof d);
+    ESP_LOGI(TAG, "finder: %s, %u heard; %s", ble_bms_discovering() ? "on" : "off", (unsigned)n, d);
     for (size_t i = 0; i < n; i++) {
         char label[20];
         bms_disc_label(e[i].addr, label, sizeof label);
@@ -220,6 +224,9 @@ static void handle(const char *ln)
         wifi_scan_list();
     } else if (strcmp(ln, "pig find") == 0) {
         find_list();
+    } else if (strncmp(ln, "pig use ", 8) == 0) {
+        bool ok = ble_bms_use_label(ln + 8);
+        ESP_LOGI(TAG, "pig use %s: %s", ln + 8, ok ? "watching it from now on" : "not heard by the finder (pig find on first)");
     } else if (strcmp(ln, "pig find on") == 0 || strcmp(ln, "pig find off") == 0) {
         ble_bms_discover(ln[10] == 'n', false);
         ESP_LOGI(TAG, "%s", ln);
