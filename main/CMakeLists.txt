@@ -12,6 +12,7 @@ idf_component_register(
         ntfy_msg.c
         ble_bms.c
         ble_nus_client.c
+        lv_mem_psram.c
         bms_disc.c
         mirror_codec.c
         screen_mirror.c
@@ -47,6 +48,10 @@ idf_component_register(
 )
 
 target_compile_options(${COMPONENT_LIB} PRIVATE -Wno-error=cpp)
+
+# LVGL's allocator (CONFIG_LV_USE_CUSTOM_MALLOC) lives in lv_mem_psram.c:
+# make the linker keep it even though only the lvgl library calls it.
+target_link_libraries(${COMPONENT_LIB} INTERFACE "-u lv_malloc_core")
 
 idf_build_get_property(build_components BUILD_COMPONENTS)
 if("lvgl__lvgl" IN_LIST build_components)

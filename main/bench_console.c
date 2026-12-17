@@ -19,7 +19,7 @@
                           Bench jobs sit on a public branch: set a real topic or token on the
                           touchscreen, not through a bench job
      pig ntfy token T     the access token, "pig ntfy token -" clears it (never printed)
-     pig show             (also Wi-Fi: state, network, IP, signal; and the clock: time, zone, synced)
+     pig show             (also Wi-Fi: state, network, IP, signal; the clock: time, zone, synced; heap: free RAM)
      pig wifi on|off      the Wi-Fi switch (saved in NVS, as the touchscreen's)
      pig wifi scan        scan and list the networks nearby (names, signal, saved)
      pig mirror           the web screen mirror: on/off, password set or not, its address
@@ -47,6 +47,7 @@
 #include "driver/uart.h"
 #include "esp_log.h"
 #include "net_time.h"
+#include "lv_mem_psram.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "ntfy_client.h"
@@ -106,6 +107,11 @@ static void show(void)
     net_time_format_date(date, sizeof date);
     ESP_LOGI(TAG, "clock: %s %s, zone=%s, synced=%s", date[0] ? date : "-", clock,
              net_time_zone(net_time_get_zone())->id, net_time_is_synced() ? "yes" : "no");
+    lv_mem_psram_report_t m;
+    lv_mem_psram_report(&m);
+    ESP_LOGI(TAG, "heap: internal free=%u min=%u largest=%u, psram free=%u, lvgl=%s",
+             (unsigned)m.internal_free, (unsigned)m.internal_min, (unsigned)m.internal_largest,
+             (unsigned)m.psram_free, m.lvgl_in_psram ? "psram" : "malloc");
 }
 
 static void wifi_scan_list(void)

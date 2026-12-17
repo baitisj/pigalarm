@@ -106,6 +106,8 @@ jobs:
           cp "$b/pigalarm-merged.bin" "out/pigalarm-$profile.bin"
           cp "$b/flasher_args.json" "out/flasher_args-$profile.json"
           cp "$b/sdkconfig" "out/sdkconfig-$profile"
+          # the symbols, to decode a crash's addresses from the bench console (riscv32-esp-elf-addr2line)
+          cp "$b/pigalarm.elf" "out/pigalarm-$profile.elf"
           cd out && sha256sum * | tee SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:

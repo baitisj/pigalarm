@@ -116,7 +116,8 @@ The console UART (115200 baud, the board's USB serial) takes these lines, ended 
   or token on the touchscreen, not through a job
 - `pig wifi on` / `pig wifi off`: the Wi-Fi switch; `pig wifi scan`: lists the networks nearby
   (signal, channel, open or not, saved). `pig show` also prints a `wifi:` line (state, network,
-  IP, signal, saved count) and a `clock:` line (local time, zone, synced). There is no join command:
+  IP, signal, saved count), a `clock:` line (local time, zone, synced) and a `heap:` line (internal
+  RAM free now, lowest since boot, largest block; PSRAM free; where LVGL allocates). There is no join command:
   passwords are typed on the touchscreen only, so they never pass through bench logs
 - `pig mirror`: the screen mirror's state (on/off, password set or not, its address, viewers);
   `pig mirror on` / `pig mirror off` turn it on or off, `pig mirror pass WORD` sets the password the
