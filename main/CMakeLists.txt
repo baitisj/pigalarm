@@ -10,12 +10,16 @@ idf_component_register(
         ntfy_client.c
         ble_bms.c
         ble_nus_client.c
+        mirror_codec.c
+        screen_mirror.c
         bms_eco.c
         bms_jbd.c
         ui_battery.c
         ui_icons.c
         ui_main.c
     INCLUDE_DIRS "."
+    EMBED_TXTFILES
+        mirror_page.html
     REQUIRES
         nvs_flash
         esp_driver_uart
@@ -25,6 +29,7 @@ idf_component_register(
         esp_netif
         esp_event
         esp_http_client
+        esp_http_server
         mbedtls
         bt
 )
