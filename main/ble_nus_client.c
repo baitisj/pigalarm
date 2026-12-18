@@ -157,6 +157,11 @@ static int ble_gap_event_cb(struct ble_gap_event *event, void *arg)
     case BLE_GAP_EVENT_DISCONNECT:
         ESP_LOGW(TAG, "Disconnected from Blowfang (reason=%d), resuming scan",
                  event->disconnect.reason);
+        /* A connect that fails to be established (reason 574, HCI 0x3E) comes only as this
+           event, with no BLE_GAP_EVENT_CONNECT. Left set, s_nus_connecting kept every later
+           scan and match off, so the P4 never found the Mini again until a reboot (road test
+           2026-12-18: the K6 showed BT LINK LOST with the Mini at home) */
+        s_nus_connecting = false;
         s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
         s_nus_rx_val_handle = 0;
         ble_central_resume();
